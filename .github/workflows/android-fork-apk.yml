@@ -100,7 +100,9 @@ jobs:
         run: |
           set -euo pipefail
           base="$(node -p 'require("./package.json").version')"
-          ymp="$(node --import ./scripts/tsx.mjs -e 'import("./scripts/lib/android-version.ts").then(m => console.log(String(m.canonicalAndroidVersionCode(process.argv[1])).slice(0, -2)))' "$base")"
+          # 11.10 から上流は版を package.json から導き、Gradle プロパティで上書きさせる形になった。
+          ymp="$(node --import ./scripts/tsx.mjs scripts/android-version.ts --field versionCode)"
+          ymp="${ymp%??}"
           if [ -n "${FORK_BUILD}" ]; then
             n=$((10#${FORK_BUILD}))
           else
@@ -114,7 +116,6 @@ jobs:
           fi
           nn="$(printf '%02d' "$n")"
           code="${ymp}${nn}"
-          node --import ./scripts/tsx.mjs scripts/android-pin-version.ts --from-gateway --version-code "$code"
           {
             echo "name=${base}"
             echo "code=${code}"
@@ -190,7 +191,9 @@ jobs:
           set -euo pipefail
           # thirdParty → assembleThirdPartyDebug（先頭を大文字にする）
           cap="$(printf '%s' "${FLAVOR:0:1}" | tr '[:lower:]' '[:upper:]')${FLAVOR:1}"
-          args=(--no-daemon "assemble${cap}${{ steps.signing.outputs.variant }}")
+          args=(--no-daemon "assemble${cap}${{ steps.signing.outputs.variant }}"
+            "-POPENCLAW_ANDROID_VERSION_NAME=${{ steps.version.outputs.name }}"
+            "-POPENCLAW_ANDROID_VERSION_CODE=${{ steps.version.outputs.code }}")
           if [ "${{ steps.signing.outputs.signed }}" = "true" ]; then
             # Gradle プロパティで渡す。コマンドラインには値を出さない。
             args+=(
