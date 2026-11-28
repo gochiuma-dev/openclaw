@@ -249,7 +249,48 @@ export async function listMemoryArtifactProvenance(params: {
         relativePath: entry.value.relativePath,
       });
       return stored
-        ? [{ relativePath: stored.relativePath, provenance: toPublicProvenance(stored) }]
+        ? [
+            {
+              relativePath: stored.relativePath,
+              provenance: toPublicProvenance(stored),
+            },
+          ]
         : [];
     });
+}
+
+/**
+ * Removes an `untrusted` record after the owner reviewed the file, so the
+ * file returns to the default `agent` class without stopping the Gateway.
+ * Refuses when the file content no longer matches the reviewed hash.
+ */
+export async function clearReviewedUntrustedMemoryArtifactProvenance(params: {
+  workspaceDir: string;
+  relativePath: string;
+  reviewedContentSha256: string;
+  currentContent: string;
+}): Promise<"cleared" | "not-untrusted" | "content-changed" | "invalid-path"> {
+  const address = resolveAddress(params);
+  if (!address) {
+    return "invalid-path";
+  }
+  if (sha256Hex(params.currentContent) !== params.reviewedContentSha256.toLowerCase()) {
+    return "content-changed";
+  }
+  const store = openStore();
+  let observation = await store.observe(address.storeKey);
+  while (true) {
+    const stored = normalizeStoredProvenance(observation.value, address);
+    if (stored?.originClass !== "untrusted") {
+      return "not-untrusted";
+    }
+    const result = await store.compareAndApply(address.storeKey, observation.comparison, {
+      operation: "delete",
+      action: "delete",
+    });
+    if (result.status !== "conflict") {
+      return "cleared";
+    }
+    observation = result.current;
+  }
 }
