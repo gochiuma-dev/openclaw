@@ -12,6 +12,7 @@ const native = vi.hoisted(() => ({
   conflict: vi.fn(() => false),
   mainThread: true,
   kernel: vi.fn(),
+  platform: "linux" as NodeJS.Platform,
 }));
 vi.mock("node:v8", async (original) => ({
   ...(await original<typeof import("node:v8")>()),
@@ -20,6 +21,9 @@ vi.mock("node:v8", async (original) => ({
 vi.mock("node:process", async (original) => ({
   ...(await original<typeof import("node:process")>()),
   versions: native.versions,
+  get platform() {
+    return native.platform;
+  },
 }));
 vi.mock("node:worker_threads", async (original) => ({
   ...(await original<typeof import("node:worker_threads")>()),
@@ -48,6 +52,7 @@ beforeEach(() => {
   native.start.mockReset();
   native.conflict.mockReset().mockReturnValue(false);
   native.versions.node = "26.6.0";
+  native.platform = "linux";
   native.mainThread = true;
   native.kernel.mockReset();
   vi.spyOn(process, "getBuiltinModule").mockImplementation((id) =>
@@ -519,3 +524,11 @@ it.skipIf(Boolean(process.versions.bun) || Number(process.versions.node.split(".
     expect(Buffer.byteLength(report)).toBeLessThanOrEqual(2_200);
   },
 );
+
+// Fork (upstream PR #181551): the continuous native sampler stays off on macOS (#181120).
+it("does not start the continuous native sampler on macOS", () => {
+  native.platform = "darwin";
+  const recorder = createStallFlightRecorder(vi.fn());
+  recorders.push(recorder);
+  expect(native.start).not.toHaveBeenCalled();
+});

@@ -542,7 +542,10 @@ describe("CLI durable session context", () => {
           ? { sessionManager: SessionManager.fromEntries([], fixture.session.dir) }
           : {}),
       });
-      const denied = Boolean(testCase.account || testCase.callerMemory);
+      // fork: another or unknown account no longer denies replay of saved notes. Without a
+      // matching history writer, interrupted input still stays with the transcript.
+      const denied = Boolean(testCase.callerMemory);
+      const interruptedDenied = denied || Boolean(testCase.account);
       try {
         const logicalPrompt = context.promptForHooks ?? context.params.prompt;
         if (denied) {

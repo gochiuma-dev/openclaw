@@ -96,7 +96,7 @@ internal fun rememberChatRealtimeTalkLauncher(viewModel: MainViewModel): () -> U
   val requestMicPermission =
     rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
       if (!granted) return@rememberLauncherForActivityResult
-      if (currentTalkSetup.requiresSetup) {
+      if (currentReadiness.talkStartRequiresSetup) {
         showSetupMessage()
       } else {
         viewModel.setTalkModeEnabled(true)

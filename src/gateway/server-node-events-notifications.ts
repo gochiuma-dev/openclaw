@@ -8,6 +8,12 @@ import {
 } from "../auto-reply/reply/session-event-handoff.js";
 import { resolveSystemMainSessionTarget } from "../config/sessions/main-session.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import {
+  appendNotificationLogEntry,
+  resolveNotificationForwardingPolicy,
+  shouldLogNotification,
+  shouldWakeForNotification,
+} from "../infra/notification-log.js";
 import { withSystemEventOwner } from "../infra/system-event-ownership.js";
 import {
   consumeSelectedSystemEventEntries,
@@ -114,43 +120,82 @@ export async function handleNodeNotificationEvent(
     return pairingChangedResult(evt.event);
   }
   assertAcceptanceCurrent();
-  const eventOptions = withSystemEventOwner(
-    {
-      sessionKey,
-      contextKey: `notification:${key}`,
-      deliveryContext: expectedTarget.deliveryContext,
-    },
-    agentId,
-  );
-  const occurrence = enqueueSystemEventEntry(summary, eventOptions);
-  if (occurrence) {
+  // Fork: notification batching. In "log"/"hybrid" mode every notification is appended to the
+  // per-day JSONL log, and only allowlisted packages (or every one in "wake" mode) start a turn.
+  const policy = resolveNotificationForwardingPolicy(config.cfg.gateway?.nodes?.notifications);
+  const wake = shouldWakeForNotification(policy, packageName ?? null);
+  if (shouldLogNotification(policy)) {
     try {
-      const receipt = enqueueSessionEventForHost(summary, {
-        agentId,
-        sessionKey,
-        source: "device",
-        contextKey: eventOptions.contextKey,
-        expectedTarget,
-        occurrences: [occurrence],
-        createIfMissing: true,
-        assertAcceptanceCurrent,
-        // Most notifications need no answer; the producer permits silence, provenance does not.
-        replyExpectation: "optional",
-      });
-      source?.pending.push(receipt.settled);
-      const accepted = await receipt.accepted;
-      if (!accepted.ok) {
-        throw new Error(accepted.error);
-      }
-      void receipt.settled.then((outcome) => {
-        if (outcome.status !== "completed") {
-          ctx.logGateway.warn(`notification event not delivered node=${nodeId}: ${outcome.status}`);
-        }
-      });
+      await appendNotificationLogEntry(
+        policy,
+        {
+          ts: new Date().toISOString(),
+          change,
+          nodeId,
+          key,
+          packageName: packageName ?? null,
+          title,
+          text,
+          sessionKey,
+          woke: wake,
+        },
+        config.cfg.agents?.defaults?.userTimezone,
+      );
     } catch (error) {
-      consumeSelectedSystemEventEntries(eventOptions.sessionKey, [occurrence]);
-      throw error;
+      // The log is the durable record in batched modes, so a failed append must not silently
+      // drop the notification: fall back to the wake, which surfaces it on the next turn.
+      ctx.logGateway.warn(
+        `notification log append failed node=${nodeId} key=${key}: ${formatErrorMessage(error)}`,
+      );
+      return enqueueNotificationWake();
     }
   }
-  return undefined;
+  if (!wake) {
+    return undefined;
+  }
+  return enqueueNotificationWake();
+
+  async function enqueueNotificationWake(): Promise<undefined> {
+    const eventOptions = withSystemEventOwner(
+      {
+        sessionKey,
+        contextKey: `notification:${key}`,
+        deliveryContext: expectedTarget.deliveryContext,
+      },
+      agentId,
+    );
+    const occurrence = enqueueSystemEventEntry(summary, eventOptions);
+    if (occurrence) {
+      try {
+        const receipt = enqueueSessionEventForHost(summary, {
+          agentId,
+          sessionKey,
+          source: "device",
+          contextKey: eventOptions.contextKey,
+          expectedTarget,
+          occurrences: [occurrence],
+          createIfMissing: true,
+          assertAcceptanceCurrent,
+          // Most notifications need no answer; the producer permits silence, provenance does not.
+          replyExpectation: "optional",
+        });
+        source?.pending.push(receipt.settled);
+        const accepted = await receipt.accepted;
+        if (!accepted.ok) {
+          throw new Error(accepted.error);
+        }
+        void receipt.settled.then((outcome) => {
+          if (outcome.status !== "completed") {
+            ctx.logGateway.warn(
+              `notification event not delivered node=${nodeId}: ${outcome.status}`,
+            );
+          }
+        });
+      } catch (error) {
+        consumeSelectedSystemEventEntries(eventOptions.sessionKey, [occurrence]);
+        throw error;
+      }
+    }
+    return undefined;
+  }
 }
