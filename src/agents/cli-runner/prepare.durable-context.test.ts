@@ -630,14 +630,11 @@ describe("CLI durable session context", () => {
       cleanups.push(() => context.preparedBackend.cleanup?.());
 
       expect(context.reusableCliSession).toEqual({ mode: "none" });
-      if (changeAccount) {
-        expect(context.openClawHistoryPrompt).toBeUndefined();
-      } else {
-        expect(context.openClawHistoryPrompt).toEqual(
-          expect.stringContaining("User: the invoice is in the blue folder"),
-        );
-        expect(context.openClawHistoryPrompt?.split("latest ask")).toHaveLength(2);
-      }
+      // fork: an account change still replays history (one household, one owner; see prepare.ts).
+      expect(context.openClawHistoryPrompt).toEqual(
+        expect.stringContaining("User: the invoice is in the blue folder"),
+      );
+      expect(context.openClawHistoryPrompt?.split("latest ask")).toHaveLength(2);
     },
   );
 });
