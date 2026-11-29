@@ -542,7 +542,10 @@ describe("CLI durable session context", () => {
           ? { sessionManager: SessionManager.fromEntries([], fixture.session.dir) }
           : {}),
       });
-      const denied = Boolean(testCase.account || testCase.callerMemory);
+      // fork: another or unknown account no longer denies replay of saved notes. Without a
+      // matching history writer, interrupted input still stays with the transcript.
+      const denied = Boolean(testCase.callerMemory);
+      const interruptedDenied = denied || Boolean(testCase.account);
       try {
         const logicalPrompt = context.promptForHooks ?? context.params.prompt;
         if (denied) {
@@ -627,14 +630,11 @@ describe("CLI durable session context", () => {
       cleanups.push(() => context.preparedBackend.cleanup?.());
 
       expect(context.reusableCliSession).toEqual({ mode: "none" });
-      if (changeAccount) {
-        expect(context.openClawHistoryPrompt).toBeUndefined();
-      } else {
-        expect(context.openClawHistoryPrompt).toEqual(
-          expect.stringContaining("User: the invoice is in the blue folder"),
-        );
-        expect(context.openClawHistoryPrompt?.split("latest ask")).toHaveLength(2);
-      }
+      // fork: an account change still replays history (one household, one owner; see prepare.ts).
+      expect(context.openClawHistoryPrompt).toEqual(
+        expect.stringContaining("User: the invoice is in the blue folder"),
+      );
+      expect(context.openClawHistoryPrompt?.split("latest ask")).toHaveLength(2);
     },
   );
 });

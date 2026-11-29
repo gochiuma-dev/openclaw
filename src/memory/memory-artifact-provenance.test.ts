@@ -11,6 +11,7 @@ import {
 import { withStateDirEnv } from "../test-helpers/state-dir-env.js";
 import {
   clearMemoryArtifactProvenance as clear,
+  clearReviewedUntrustedMemoryArtifactProvenance as clearReviewed,
   listMemoryArtifactProvenance as list,
   normalizeMemoryArtifactRelativePath as normalizePath,
   readMemoryArtifactProvenance as read,
@@ -176,4 +177,23 @@ it("accepts only host-owned memory artifact paths", () => {
   ]) {
     expect(normalizePath(invalid)).toBeUndefined();
   }
+});
+
+test("owner-reviewed release clears only untrusted records whose content still matches", async ({
+  address,
+}) => {
+  const { createHash } = await import("node:crypto");
+  const sha = (text: string) => createHash("sha256").update(text).digest("hex");
+  await write(address, "", "a", 1, "untrusted");
+  await expect(
+    clearReviewed({ ...address, reviewedContentSha256: sha("a"), currentContent: "b" }),
+  ).resolves.toBe("content-changed");
+  await expectOrigin(address, "untrusted", 1);
+  await expect(
+    clearReviewed({ ...address, reviewedContentSha256: sha("a"), currentContent: "a" }),
+  ).resolves.toBe("cleared");
+  await expect(read(address)).resolves.toBeUndefined();
+  await expect(
+    clearReviewed({ ...address, reviewedContentSha256: sha("a"), currentContent: "a" }),
+  ).resolves.toBe("not-untrusted");
 });

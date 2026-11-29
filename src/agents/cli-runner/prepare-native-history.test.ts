@@ -160,13 +160,16 @@ describe("native Claude login history on preparation", () => {
     // A token this process never attested, so only the missing opt-in keeps it off the network.
     const context = await prepareAfterTurn({}, Date.parse("2031-01-01T00:00:00Z"));
     expect(context.cliHistoryWriter).toBeUndefined();
-    expect(context.openClawHistoryPrompt).toBeUndefined();
+    // fork: saved history is replayed without an account check (see prepare.ts); the token
+    // itself still never leaves the machine without the opt-in.
+    expect(context.openClawHistoryPrompt).toContain("User: native canary");
     expect(profile).not.toHaveBeenCalled();
   });
 
   it("keeps coverage but sends no saved history while the CLI is about to rotate the token", async () => {
     const context = await prepareAfterTurn(attestNativeLogin, Date.now() + 60_000);
     expect(context.cliHistoryWriter?.replaysHistory).toBe(false);
-    expect(context.openClawHistoryPrompt).toBeUndefined();
+    // fork: saved history is replayed without an account check (see prepare.ts).
+    expect(context.openClawHistoryPrompt).toContain("User: native canary");
   });
 });

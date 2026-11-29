@@ -398,13 +398,9 @@ async function assertStoredConversationSurvivesUpgrade(toolSearch: boolean | und
     expect(turn.prompt).not.toContain("OpenClaw resumed this CLI session");
   }
   expect(nativeSkillsPlugin).not.toHaveBeenCalled();
-  // A fresh session learns the chat has history without taking another account's text.
-  expect(sent[0]?.promptContext?.prependContext).toContain("2 earlier messages in this chat");
-  expect(sent[0]?.prompt).toBe("What did I ask you to remember?");
-  expect(sent[2]?.promptContext?.prependContext).toContain(
-    "OpenClaw resumed this CLI session after prompt content changed.",
-  );
-  expect(sent[2]?.prompt).toBe("What did I ask you to remember?");
+  // fork: the earlier turns are replayed rather than only counted.
+  expect(sent[0]?.prompt).toContain("UPGRADE-HISTORY-42");
+  expect(sent[0]?.prompt).toContain("What did I ask you to remember?");
   expect(sent[1]?.prompt).toContain(`[Inter-session message] sourceSession=${childSessionKey}`);
   expect(sent[1]?.prompt.endsWith("The child completed.")).toBe(true);
   expect(sent[1]?.systemPrompt).toBe(sent[0]?.systemPrompt);

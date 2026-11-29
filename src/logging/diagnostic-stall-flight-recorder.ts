@@ -1,5 +1,5 @@
 import { performance } from "node:perf_hooks";
-import { versions } from "node:process";
+import { platform, versions } from "node:process";
 import { getCallSites } from "node:util";
 import * as v8 from "node:v8";
 import { isMainThread } from "node:worker_threads";
@@ -26,7 +26,11 @@ export function createStallFlightRecorder(warn: (message: string) => void) {
   let active: v8.SyncCPUProfileHandle | undefined;
   let previous: StallProfileWindow | undefined;
   let startedAt = 0;
-  const native = Number(versions.node.split(".")[0]) >= 26;
+  // Fork (upstream PR #181551, open as of 2026.11.10): Darwin rwlocks can lose progress under
+  // SIGPROF, and Node MessagePorts use these locks. The continuous native sampler wedged this
+  // Gateway on 11.1 (main thread in SiblingGroup::Disentangle -> uv_rwlock_wrlock, #181120).
+  // On macOS, keep only the interrupt-time stack snapshot, which runs no profiler.
+  const native = Number(versions.node.split(".")[0]) >= 26 && platform !== "darwin";
   let disabled = !isMainThread || Boolean(versions.bun);
   const captureSymbol = Symbol.for("openclaw.stallFlightRecorder.capture");
   const stopProfile = () => {

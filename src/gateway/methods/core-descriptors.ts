@@ -27,6 +27,7 @@ export const CORE_GATEWAY_METHOD_SPECS = [
   ["doctor.memory.resetGroundedShortTerm", "doctor", "operator.write", "<=2026.7"],
   ["doctor.memory.repairDreamingArtifacts", "doctor", "operator.write", "<=2026.7"],
   ["doctor.memory.dedupeDreamDiary", "doctor", "operator.write", "<=2026.7"],
+  ["doctor.memory.clearProvenance", "doctor", "operator.admin", "2026.11"],
   ["logs.tail", "logs", "operator.read", "<=2026.7"],
   ["channels.status", "channels", "operator.read", "<=2026.7"],
   ["channels.start", "channels", "operator.admin", "<=2026.7"],
