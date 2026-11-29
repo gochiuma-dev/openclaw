@@ -125,6 +125,7 @@ export async function handleNodeNotificationEvent(
   assertAcceptanceCurrent();
   // Fork: notification batching. In "log"/"hybrid" mode every notification is appended to the
   // per-day JSONL log, and only allowlisted packages (or every one in "wake" mode) start a turn.
+  const notificationKey: string = key;
   const policy = resolveNotificationForwardingPolicy(config.cfg.gateway?.nodes?.notifications);
   const wake = shouldWakeForNotification(policy, packageName ?? null);
   if (shouldLogNotification(policy)) {
@@ -159,6 +160,8 @@ export async function handleNodeNotificationEvent(
   return enqueueNotificationWake();
 
   async function enqueueNotificationWake(): Promise<undefined> {
+    // A hoisted function loses the narrowing of `key` above, so re-bind the checked value.
+    const key: string = notificationKey;
     const posted = change === "posted";
     // Android notification keys are unique per device only, so the node is part of the identity:
     // one phone's update never replaces another phone's pending event. The queue lowercases context
