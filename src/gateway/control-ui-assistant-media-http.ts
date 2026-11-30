@@ -426,7 +426,8 @@ export async function handleControlUiAssistantMediaRequest(
       mediaKind === "image" &&
       url.searchParams.get("variant") === "thumbnail"
     ) {
-      const { readImageThumbnailFromFile } = await import("./managed-image-thumbnail-cache.js");
+      const { readImageThumbnailFromFile, imageThumbnailExtension, imageThumbnailMimeType } =
+        await import("./managed-image-thumbnail-cache.js");
       const thumbnail = await readImageThumbnailFromFile(
         opened,
         undefined,
@@ -434,12 +435,15 @@ export async function handleControlUiAssistantMediaRequest(
       );
       await byteStream.close();
       await publishResponse(() => {
-        res.setHeader("Content-Type", "image/webp");
+        res.setHeader("Content-Type", imageThumbnailMimeType(thumbnail));
         res.setHeader("Content-Length", String(thumbnail.byteLength));
         res.setHeader("Cache-Control", "private, no-cache");
         res.setHeader(
           "Content-Disposition",
-          buildAssistantMediaContentDisposition(`${filename}-preview.webp`, "image/webp"),
+          buildAssistantMediaContentDisposition(
+            `${filename}-preview.${imageThumbnailExtension(thumbnail)}`,
+            imageThumbnailMimeType(thumbnail),
+          ),
         );
         res.end(req.method === "HEAD" ? undefined : thumbnail);
       });

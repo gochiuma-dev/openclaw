@@ -38,6 +38,7 @@ import {
 } from "../managed-image-attachments.js";
 import {
   encodeImageThumbnail,
+  imageThumbnailMimeType,
   resolveManagedImageThumbnail,
 } from "../managed-image-thumbnail-cache.js";
 import { MAX_PAYLOAD_BYTES } from "../payload-limits.js";
@@ -638,7 +639,7 @@ export const artifactsHandlers: GatewayRequestHandlers = {
       artifact = {
         ...artifact,
         image: undefined,
-        mimeType: "image/webp",
+        mimeType: imageThumbnailMimeType(preview),
         sizeBytes: preview.byteLength,
         data: preview.toString("base64"),
       };

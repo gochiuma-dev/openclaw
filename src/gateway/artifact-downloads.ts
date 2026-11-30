@@ -21,6 +21,8 @@ import {
 } from "./ingress-attribution.js";
 import {
   encodeImageThumbnail,
+  imageThumbnailExtension,
+  imageThumbnailMimeType,
   resolveManagedImageThumbnail,
 } from "./managed-image-thumbnail-cache.js";
 import type { GatewayClient } from "./server-methods/types.js";
@@ -98,8 +100,8 @@ export async function handleArtifactDownloadHttpRequest(
       );
       prepared.artifact = {
         ...prepared.artifact,
-        mimeType: "image/webp",
-        title: `${prepared.artifact.title}-preview.webp`,
+        mimeType: imageThumbnailMimeType(bytes),
+        title: `${prepared.artifact.title}-preview.${imageThumbnailExtension(bytes)}`,
       };
       const response = resolveByteResponse({
         file: { size: bytes.byteLength },

@@ -15,6 +15,20 @@ import {
 } from "../shared/chat-image-renditions.js";
 import { getOrCreatePromise } from "../shared/lazy-promise.js";
 
+const THUMBNAIL_JPEG_QUALITIES = [88, 82, 76, 70, 62, 54] as const;
+
+/** The media type of a preview from encodeImageThumbnail: JPEG for opaque sources, else WebP. */
+export function imageThumbnailMimeType(thumbnail: Uint8Array): "image/jpeg" | "image/webp" {
+  return thumbnail[0] === 0xff && thumbnail[1] === 0xd8 && thumbnail[2] === 0xff
+    ? "image/jpeg"
+    : "image/webp";
+}
+
+/** The file extension matching imageThumbnailMimeType. */
+export function imageThumbnailExtension(thumbnail: Uint8Array): "jpg" | "webp" {
+  return imageThumbnailMimeType(thumbnail) === "image/jpeg" ? "jpg" : "webp";
+}
+
 export async function encodeImageThumbnail(
   source: Uint8Array,
   width: ChatImageRenditionWidth = DEFAULT_CHAT_IMAGE_RENDITION_WIDTH,
@@ -30,7 +44,46 @@ export async function encodeImageThumbnail(
     throw new Error("Managed image thumbnail is unavailable for this image format");
   }
   const maxBytes = CHAT_IMAGE_RENDITION_MAX_BYTES[width];
-  const thumbnail = await createImageProcessor().encode(source, {
+  const processor = createImageProcessor();
+  // Fork: an opaque image keeps the requested width. Fixed-quality (lossless) WebP can only meet
+  // the byte budget by halving the size, which showed a detailed illustration's 960 or 1920
+  // preview at a quarter of its width. So the preview is the smaller of a full-width lossless
+  // WebP (flat art, screenshots) and a JPEG whose quality meets the budget.
+  const transparency = await processor.transparency(source).catch(() => undefined);
+  if (transparency && !transparency.hasTransparentPixels) {
+    const fits = (data: Buffer | undefined) =>
+      data !== undefined && data.byteLength <= maxBytes ? data : undefined;
+    const fullWidthWebp = fits(
+      await processor
+        .encode(source, { format: "webp", resize: { maxSide: width, enlarge: false } })
+        .then((encoded) => encoded.data)
+        .catch(() => undefined),
+    );
+    const jpeg = fits(
+      await processor
+        .encode(source, {
+          format: "jpeg",
+          resize: { maxSide: width, enlarge: false },
+          maxBytes,
+          search: {
+            maxSide: [width, width / 2, width / 4],
+            quality: THUMBNAIL_JPEG_QUALITIES,
+          },
+        })
+        .then((encoded) => encoded.data)
+        .catch(() => undefined),
+    );
+    const smaller =
+      fullWidthWebp && jpeg
+        ? fullWidthWebp.byteLength <= jpeg.byteLength
+          ? fullWidthWebp
+          : jpeg
+        : (fullWidthWebp ?? jpeg);
+    if (smaller) {
+      return smaller;
+    }
+  }
+  const thumbnail = await processor.encode(source, {
     // Photon supports portable fixed-quality WebP with alpha; specifying quality
     // would require an external codec. Auto-orientation remains enabled.
     format: "webp",
