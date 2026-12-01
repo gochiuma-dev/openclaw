@@ -6,6 +6,7 @@ import ai.openclaw.app.chat.ChatOutboxItem
 import ai.openclaw.app.chat.ChatOutboxStatus
 import ai.openclaw.app.chat.ChatPendingToolCall
 import ai.openclaw.app.chat.ChatQuestionPrompt
+import ai.openclaw.app.chat.ChatQuestionStatus
 import ai.openclaw.app.chat.ChatToolActivity
 import ai.openclaw.app.chat.OUTBOX_OWNER_CHANGED_ERROR
 import ai.openclaw.app.i18n.nativeString
@@ -156,12 +157,16 @@ internal fun PreparedChatHistory.buildTimeline(
   expandedWorkKeys: Set<String> = emptySet(),
   activeRunId: String? = null,
 ): ChatTimeline {
+  // fork: only open questions stay pinned below the newest message. Answered, cancelled,
+  // expired and unrecoverable cards would otherwise sit above the composer for as long as
+  // the Gateway keeps listing them; the answer itself stays in the ask_user tool row.
+  val activeQuestions = questions.filter { it.isPinnedQuestion() }
   val stream = streamingAssistantText?.trim()?.takeIf { it.isNotEmpty() }
   val latestTurnLive = pendingRunCount > 0 || pendingToolCalls.any { !it.isComplete } || stream != null
   val sourceItems =
     buildList {
       // reverseLayout: index 0 renders bottom-most; queued commands are the newest user input.
-      questions.asReversed().forEach { prompt -> add(ChatTimelineItem.QuestionPrompt(prompt)) }
+      activeQuestions.asReversed().forEach { prompt -> add(ChatTimelineItem.QuestionPrompt(prompt)) }
       outboxItems.asReversed().forEach { item -> add(ChatTimelineItem.OutboxCommand(item)) }
       recoveryOutboxItems.asReversed().forEach { item -> add(ChatTimelineItem.RecoveryOutboxCommand(item)) }
       if (recoveryOutboxItems.isNotEmpty()) add(ChatTimelineItem.OutboxRecoveryHeader(recoveryOutboxItems.size))
@@ -212,7 +217,7 @@ internal fun PreparedChatHistory.buildTimeline(
           pendingToolCalls,
           stream,
           outboxItems + recoveryOutboxItems,
-          questions,
+          activeQuestions,
         )
       },
   )
@@ -407,6 +412,12 @@ internal fun ChatTimeline.withTurnRecap(recap: TurnRecap?): ChatTimeline {
 
 // Reader restoration only needs to detect changes at the live edge. Avoid hashing
 // the full transcript whenever a streamed response updates.
+internal fun ChatQuestionPrompt.isPinnedQuestion(nowMs: Long = System.currentTimeMillis()): Boolean =
+  when (status(nowMs)) {
+    ChatQuestionStatus.Pending, ChatQuestionStatus.Submitting -> true
+    else -> false
+  }
+
 private fun latestContentVersion(
   rawHistoryVersionPrefix: String,
   pendingRunCount: Int,

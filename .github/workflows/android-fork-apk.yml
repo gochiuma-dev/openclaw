@@ -42,6 +42,11 @@ on:
         description: 配布時の説明。省略すると ref と commit を入れる
         required: false
         type: string
+      unit_tests:
+        description: APK の前に回すユニットテストの --tests の型（空白区切り・省略すると回さない）
+        required: false
+        default: ""
+        type: string
       flavor:
         description: どの flavor を配るか
         required: false
@@ -180,6 +185,19 @@ jobs:
 
       # flavor を指定して 1 つだけ作る。assembleDebug は play と thirdParty の
       # **両方**を作るので、どちらを配るのかが曖昧になる（実際に 2 つ出た）。
+      - name: 指定したユニットテストを回す
+        if: ${{ inputs.unit_tests != '' }}
+        working-directory: apps/android
+        env:
+          FLAVOR: ${{ inputs.flavor || 'thirdParty' }}
+          PATTERNS: ${{ inputs.unit_tests }}
+        run: |
+          set -euo pipefail
+          cap="$(printf '%s' "${FLAVOR:0:1}" | tr '[:lower:]' '[:upper:]')${FLAVOR:1}"
+          args=(--no-daemon ":app:test${cap}DebugUnitTest")
+          for p in ${PATTERNS}; do args+=(--tests "$p"); done
+          ./gradlew "${args[@]}"
+
       - name: APK をビルドする
         working-directory: apps/android
         env:
