@@ -43,7 +43,6 @@ import {
 } from "../managed-image-attachments.js";
 import {
   encodeImageThumbnail,
-  imageThumbnailMimeType,
   resolveManagedImageThumbnail,
   type ManagedImageThumbnail,
 } from "../managed-image-thumbnail-cache.js";

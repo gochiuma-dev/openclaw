@@ -420,8 +420,7 @@ export async function handleControlUiAssistantMediaRequest(
       mediaKind === "image" &&
       url.searchParams.get("variant") === "thumbnail"
     ) {
-      const { readImageThumbnailFromFile, imageThumbnailExtension, imageThumbnailMimeType } =
-        await import("./managed-image-thumbnail-cache.js");
+      const { readImageThumbnailFromFile } = await import("./managed-image-thumbnail-cache.js");
       const thumbnail = await readImageThumbnailFromFile(
         opened,
         undefined,
