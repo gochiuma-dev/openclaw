@@ -593,10 +593,8 @@ export async function loadCliSessionPromptContext(
       : undefined;
   // e20b56c0b26 (#140294) still blocks raw content across accounts. Metadata
   // can point an admitted fresh session to on-demand, policy-controlled history.
-  const contentBlocked =
-    params.rawTranscriptReseedReason === "auth-profile" ||
-    params.rawTranscriptReseedReason === "auth-epoch" ||
-    params.rawTranscriptReseedReason === "auth-unknown";
+  // fork: an account change (auth-profile / auth-epoch) still replays history; see prepare.ts.
+  const contentBlocked = params.rawTranscriptReseedReason === "auth-unknown";
   if (contentBlocked) {
     // Raw history only ever reseeds a fresh CLI session; a resumed one keeps its own context.
     if (!params.nativeSessionId) {

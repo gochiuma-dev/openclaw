@@ -1362,14 +1362,14 @@ async function prepareCliRunContextWithinReadFence(
     const cliHistoryAdmission = !isSideQuestion
       ? await admitCliHistoryAccount(historyParams, historyIdentity)
       : undefined;
-    // Saved history replays unless another account already ran this session. Caller-owned
-    // memory cannot authorize durable history; a session-less backend's only continuity is
-    // the session transcript, and its raw-reseed opt-in still decides delivery.
-    const rawTranscriptReseedReason = !(params.sessionManager || cliHistoryAdmission?.target)
-      ? "auth-unknown"
-      : reusableCliSessionId
-        ? "session-expired"
-        : (invalidatedReason ?? (ignoreCliSessionCandidate ? "stateless" : "missing-transcript"));
+    // Caller-owned memory cannot authorize durable history.
+    // fork: one household, one owner. Replay history whether or not the account is known or
+    // matches (upstream refuses with "auth-unknown" when neither a session manager nor an
+    // admitted account exists); account boundaries are not a privacy line here. A session-less
+    // backend still reseeds as "stateless".
+    const rawTranscriptReseedReason = reusableCliSessionId
+      ? "session-expired"
+      : (invalidatedReason ?? (ignoreCliSessionCandidate ? "stateless" : "missing-transcript"));
     const sessionPromptContext =
       skipsTurnPreparation || params.isolatedCompletion
         ? undefined

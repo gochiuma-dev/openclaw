@@ -5,6 +5,8 @@ import {
   readErrorName,
   SUBAGENT_RUNTIME_REQUEST_SCOPE_ERROR_CODE,
 } from "openclaw/plugin-sdk/error-runtime";
+import fs from "node:fs";
+import path from "node:path";
 import type { PluginRuntime } from "openclaw/plugin-sdk/runtime-store";
 import {
   appendNarrativeEntry,
@@ -47,6 +49,24 @@ const NARRATIVE_SYSTEM_PROMPT = [
   "- Keep it between 80-180 words. Quality over quantity.",
   "- Output ONLY the diary entry. No preamble, no sign-off, no commentary.",
 ].join("\n");
+
+// fork: a workspace DREAM_DIARY.md replaces the built-in voice (language, persona, length).
+export const DREAM_DIARY_PROMPT_FILENAME = "DREAM_DIARY.md";
+const DREAM_DIARY_PROMPT_MAX_CHARS = 8_000;
+
+// Synchronous on purpose: the sweep hands completion off without an extra await.
+export function resolveNarrativeSystemPrompt(workspaceDir: string): string {
+  try {
+    const raw = fs.readFileSync(path.join(workspaceDir, DREAM_DIARY_PROMPT_FILENAME), "utf8");
+    const trimmed = raw.trim();
+    if (trimmed.length > 0) {
+      return trimmed.slice(0, DREAM_DIARY_PROMPT_MAX_CHARS);
+    }
+  } catch {
+    // Missing or unreadable override keeps the built-in prompt.
+  }
+  return NARRATIVE_SYSTEM_PROMPT;
+}
 
 const RECENT_DIARY_CONTEXT_LIMIT = 3;
 function isRequestScopedSubagentRuntimeError(err: unknown): boolean {
@@ -191,6 +211,7 @@ async function generateAndAppendDreamNarrative(
     typeof params.nowMs === "number" && Number.isFinite(params.nowMs) ? params.nowMs : Date.now();
   const message = buildNarrativePrompt(params.data);
   try {
+    const systemPrompt = resolveNarrativeSystemPrompt(params.workspaceDir);
     const attemptModels = params.model ? [params.model, undefined] : [undefined];
     let narrative = "";
     for (const model of attemptModels) {
@@ -198,7 +219,7 @@ async function generateAndAppendDreamNarrative(
         const result = await params.subagent.complete({
           agentId: params.agentId,
           message,
-          extraSystemPrompt: NARRATIVE_SYSTEM_PROMPT,
+          extraSystemPrompt: systemPrompt,
           ...(model ? { model } : {}),
           timeoutMs: params.timeoutMs,
         });

@@ -40,8 +40,20 @@ async function jpeg(source: Buffer, quality?: number) {
   return (await createImageProcessor().encode(source, { format: "jpeg", quality })).data;
 }
 async function expectWebp(bytes: Uint8Array, width: number, height: number) {
+  await expectPreview(bytes, "webp", width, height);
+}
+// Fork: an opaque source previews as a JPEG at the requested width (managed-image-thumbnail-cache.ts).
+async function expectJpeg(bytes: Uint8Array, width: number, height: number) {
+  await expectPreview(bytes, "jpeg", width, height);
+}
+async function expectPreview(
+  bytes: Uint8Array,
+  format: "webp" | "jpeg",
+  width: number,
+  height: number,
+) {
   expect(await createImageProcessor().probe(bytes)).toMatchObject({
-    format: "webp",
+    format,
     width,
     height,
   });
@@ -228,7 +240,8 @@ it.each([
     assert.instanceOf(bytes, Uint8Array);
     expect(thumbnail.res.statusCode).toBe(200);
     expect(thumbnail.res.getHeaders()).toMatchObject({
-      "content-type": kind === "file" ? "text/plain" : "image/webp",
+      "content-type":
+        kind === "file" ? "text/plain" : kind === "compact" ? "image/jpeg" : "image/webp",
       "content-security-policy": "default-src 'none'; sandbox",
       "x-content-type-options": "nosniff",
       "referrer-policy": "no-referrer",
@@ -237,7 +250,8 @@ it.each([
       "content-disposition": expect.stringMatching(/^attachment;/),
     });
     if (dimensions.length) {
-      await expectWebp(bytes, dimensions[0]!, dimensions[1]!);
+      // Fork: a full-width lossless WebP that fits wins; a JPEG only when it is smaller.
+      await (kind === "compact" ? expectJpeg : expectWebp)(bytes, dimensions[0]!, dimensions[1]!);
     }
     if (kind === "image") {
       expect(bytes).not.toEqual(new Uint8Array(source));
@@ -373,7 +387,8 @@ it("serves distinct fixed WebP renditions over HTTP with alpha, orientation, and
     const dense = await fetchImage(denseUrl + "?variant=thumbnail&width=480");
     expect(dense.response.status).toBe(200);
     expect(dense.bytes.byteLength).toBeLessThanOrEqual(96 * 1024);
-    await expectWebp(dense.bytes, 240, 120);
+    // An opaque dense image keeps its width; quality meets the budget.
+    await expectJpeg(dense.bytes, 480, 240);
 
     const sourceJpeg = await jpeg(solidPng(32, 16));
     const orientation = Buffer.from(

@@ -8,6 +8,12 @@ import {
 } from "../auto-reply/reply/session-event-handoff.js";
 import { resolveSystemMainSessionTarget } from "../config/sessions/main-session.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import {
+  appendNotificationLogEntry,
+  resolveNotificationForwardingPolicy,
+  shouldLogNotification,
+  shouldWakeForNotification,
+} from "../infra/notification-log.js";
 import { withSystemEventOwner } from "../infra/system-event-ownership.js";
 import {
   consumeSelectedSystemEventEntries,
@@ -117,75 +123,115 @@ export async function handleNodeNotificationEvent(
     return pairingChangedResult(evt.event);
   }
   assertAcceptanceCurrent();
-  const posted = change === "posted";
-  // Android notification keys are unique per device only, so the node is part of the identity:
-  // one phone's update never replaces another phone's pending event. The queue lowercases context
-  // keys, and Android keys are case-sensitive, so both parts are hex-encoded.
-  const hex = (value: string) => Buffer.from(value, "utf8").toString("hex");
-  const eventOptions = withSystemEventOwner(
-    {
-      sessionKey,
-      // Removals keep their own context, so a posted update never replaces a pending removal.
-      contextKey: posted ? `notification:${hex(nodeId)}:${hex(key)}` : `notification:${key}`,
-      deliveryContext: expectedTarget.deliveryContext,
-      // A posted update replaces the still-pending update of the same notification and phone.
-      replace: posted,
-    },
-    agentId,
-  );
-  const occurrence = enqueueSystemEventEntry(summary, eventOptions);
-  if (occurrence) {
-    const latestKey = [
-      sessionKey,
-      occurrence.contextKey,
-      JSON.stringify(occurrence.deliveryContext ?? null),
-    ].join("\u0000");
-    if (posted) {
-      latestPostedUpdates.set(latestKey, occurrence.id);
-    }
-    const replaced = () => posted && latestPostedUpdates.get(latestKey) !== occurrence.id;
-    const forget = () => {
-      if (posted && !replaced()) {
-        latestPostedUpdates.delete(latestKey);
-      }
-    };
+  // Fork: notification batching. In "log"/"hybrid" mode every notification is appended to the
+  // per-day JSONL log, and only allowlisted packages (or every one in "wake" mode) start a turn.
+  const notificationKey: string = key;
+  const policy = resolveNotificationForwardingPolicy(config.cfg.gateway?.nodes?.notifications);
+  const wake = shouldWakeForNotification(policy, packageName ?? null);
+  if (shouldLogNotification(policy)) {
     try {
-      const receipt = enqueueSessionEventForHost(summary, {
-        agentId,
-        sessionKey,
-        source: "device",
-        contextKey: eventOptions.contextKey,
-        expectedTarget,
-        occurrences: [occurrence],
-        createIfMissing: true,
-        assertAcceptanceCurrent,
-        // Most notifications need no answer; the producer permits silence, provenance does not.
-        replyExpectation: "optional",
-      });
-      source?.pending.push(receipt.settled);
-      const accepted = await receipt.accepted;
-      if (!accepted.ok) {
-        // Replacement cancels the pending claim without an error cause; the newer update carries
-        // on. Any refusal with a cause still fails this event.
-        if (!accepted.cause && replaced()) {
-          return undefined;
-        }
-        throw new Error(accepted.error);
-      }
-      void receipt.settled.then((outcome) => {
-        const quiet =
-          outcome.status === "completed" ||
-          (outcome.status === "cancelled" && !outcome.executionStarted && replaced());
-        forget();
-        if (!quiet) {
-          ctx.logGateway.warn(`notification event not delivered node=${nodeId}: ${outcome.status}`);
-        }
-      });
+      await appendNotificationLogEntry(
+        policy,
+        {
+          ts: new Date().toISOString(),
+          change,
+          nodeId,
+          key,
+          packageName: packageName ?? null,
+          title,
+          text,
+          sessionKey,
+          woke: wake,
+        },
+        config.cfg.agents?.defaults?.userTimezone,
+      );
     } catch (error) {
-      forget();
-      consumeSelectedSystemEventEntries(eventOptions.sessionKey, [occurrence]);
-      throw error;
+      // The log is the durable record in batched modes, so a failed append must not silently
+      // drop the notification: fall back to the wake, which surfaces it on the next turn.
+      ctx.logGateway.warn(
+        `notification log append failed node=${nodeId} key=${key}: ${formatErrorMessage(error)}`,
+      );
+      return enqueueNotificationWake();
     }
   }
-  return undefined;
+  if (!wake) {
+    return undefined;
+  }
+  return enqueueNotificationWake();
+
+  async function enqueueNotificationWake(): Promise<undefined> {
+    // A hoisted function loses the narrowing of `key` above, so re-bind the checked value.
+    const key: string = notificationKey;
+    const posted = change === "posted";
+    // Android notification keys are unique per device only, so the node is part of the identity:
+    // one phone's update never replaces another phone's pending event. The queue lowercases context
+    // keys, and Android keys are case-sensitive, so both parts are hex-encoded.
+    const hex = (value: string) => Buffer.from(value, "utf8").toString("hex");
+    const eventOptions = withSystemEventOwner(
+      {
+        sessionKey,
+        // Removals keep their own context, so a posted update never replaces a pending removal.
+        contextKey: posted ? `notification:${hex(nodeId)}:${hex(key)}` : `notification:${key}`,
+        deliveryContext: expectedTarget.deliveryContext,
+        // A posted update replaces the still-pending update of the same notification and phone.
+        replace: posted,
+      },
+      agentId,
+    );
+    const occurrence = enqueueSystemEventEntry(summary, eventOptions);
+    if (occurrence) {
+      const latestKey = [
+        sessionKey,
+        occurrence.contextKey,
+        JSON.stringify(occurrence.deliveryContext ?? null),
+      ].join("\u0000");
+      if (posted) {
+        latestPostedUpdates.set(latestKey, occurrence.id);
+      }
+      const replaced = () => posted && latestPostedUpdates.get(latestKey) !== occurrence.id;
+      const forget = () => {
+        if (posted && !replaced()) {
+          latestPostedUpdates.delete(latestKey);
+        }
+      };
+      try {
+        const receipt = enqueueSessionEventForHost(summary, {
+          agentId,
+          sessionKey,
+          source: "device",
+          contextKey: eventOptions.contextKey,
+          expectedTarget,
+          occurrences: [occurrence],
+          createIfMissing: true,
+          assertAcceptanceCurrent,
+          // Most notifications need no answer; the producer permits silence, provenance does not.
+          replyExpectation: "optional",
+        });
+        source?.pending.push(receipt.settled);
+        const accepted = await receipt.accepted;
+        if (!accepted.ok) {
+          // Replacement cancels the pending claim without an error cause; the newer update carries
+          // on. Any refusal with a cause still fails this event.
+          if (!accepted.cause && replaced()) {
+            return undefined;
+          }
+          throw new Error(accepted.error);
+        }
+        void receipt.settled.then((outcome) => {
+          const quiet =
+            outcome.status === "completed" ||
+            (outcome.status === "cancelled" && !outcome.executionStarted && replaced());
+          forget();
+          if (!quiet) {
+            ctx.logGateway.warn(`notification event not delivered node=${nodeId}: ${outcome.status}`);
+          }
+        });
+      } catch (error) {
+        forget();
+        consumeSelectedSystemEventEntries(eventOptions.sessionKey, [occurrence]);
+        throw error;
+      }
+    }
+    return undefined;
+  }
 }

@@ -162,10 +162,18 @@ describe("native Claude login history on preparation", () => {
   });
 
   it("never sends the native token to Anthropic unless the operator opted in", async () => {
-    // The login that wrote history was identified; this one cannot be, so it gets none.
+    // The login that wrote history was identified; this one cannot be.
     const context = await prepareAfterTurn({}, Date.parse("2031-01-01T00:00:00Z"));
     expect(context.cliHistoryAdmission?.replaysHistory).toBe(false);
-    expect(context.openClawHistoryPrompt).toBeUndefined();
+    // fork: saved history is replayed without an account check (see prepare.ts); the token
+    // itself still never leaves the machine without the opt-in.
+    expect(context.openClawHistoryPrompt).toContain("User: native canary");
     expect(profile).not.toHaveBeenCalled();
+  });
+
+  it("still replays saved history while the CLI is about to rotate the token", async () => {
+    const context = await prepareAfterTurn(attestNativeLogin, Date.now() + 60_000);
+    // fork: saved history is replayed without an account check (see prepare.ts).
+    expect(context.openClawHistoryPrompt).toContain("User: native canary");
   });
 });

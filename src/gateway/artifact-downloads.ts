@@ -21,6 +21,8 @@ import {
 } from "./ingress-attribution.js";
 import {
   encodeImageThumbnail,
+  imageThumbnailExtension,
+  imageThumbnailMimeType,
   resolveManagedImageThumbnail,
 } from "./managed-image-thumbnail-cache.js";
 import type { GatewayClient } from "./server-methods/types.js";

@@ -1,3 +1,5 @@
+import fs from "node:fs/promises";
+import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { parseDateStringTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
@@ -7,6 +9,7 @@ import type {
   DoctorMemoryEmbeddingRuntimePayload,
   DoctorMemoryStatusPayload,
 } from "../../../packages/gateway-protocol/src/doctor-memory.js";
+import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { CronJob } from "../../cron/types.js";
 import { formatErrorMessage as formatError } from "../../infra/errors.js";
@@ -24,6 +27,7 @@ import {
   resolveMemoryRemDreamingConfig,
 } from "../../memory-host-sdk/dreaming.js";
 import { readMemorySearchManagerStatus } from "../../memory-host-sdk/host/types.js";
+import { clearReviewedUntrustedMemoryArtifactProvenance } from "../../memory/memory-artifact-provenance.js";
 import * as memoryCoreRuntime from "../../plugin-sdk/memory-core-bundled-runtime.js";
 import {
   getActiveMemorySearchManagerCore,
@@ -246,12 +250,16 @@ function mergeDreamingStoreStats(stats: DreamingStoreStats[]): DreamingStoreStat
     ...(storeErrors.length === 1
       ? { storeError: storeErrors[0] }
       : storeErrors.length > 1
-        ? { storeError: `${storeErrors.length} dreaming stores had read errors.` }
+        ? {
+            storeError: `${storeErrors.length} dreaming stores had read errors.`,
+          }
         : {}),
     ...(phaseSignalErrors.length === 1
       ? { phaseSignalError: phaseSignalErrors[0] }
       : phaseSignalErrors.length > 1
-        ? { phaseSignalError: `${phaseSignalErrors.length} phase signal stores had read errors.` }
+        ? {
+            phaseSignalError: `${phaseSignalErrors.length} phase signal stores had read errors.`,
+          }
         : {}),
   };
 }
@@ -480,7 +488,9 @@ export const createDoctorHandlers = (): GatewayRequestHandlers => ({
     },
   ),
   "doctor.memory.resetDreamDiary": memoryActionHandler("reset", async ({ workspaceDir }) => {
-    const removed = await memoryCoreRuntime.removeBackfillDiaryEntries({ workspaceDir });
+    const removed = await memoryCoreRuntime.removeBackfillDiaryEntries({
+      workspaceDir,
+    });
     const dreamDiary = await readDreamDiary(workspaceDir);
     return {
       path: dreamDiary.path,
@@ -498,7 +508,9 @@ export const createDoctorHandlers = (): GatewayRequestHandlers => ({
   "doctor.memory.repairDreamingArtifacts": memoryActionHandler(
     "repairDreamingArtifacts",
     async ({ workspaceDir }) => {
-      const repair = await memoryCoreRuntime.repairDreamingArtifacts({ workspaceDir });
+      const repair = await memoryCoreRuntime.repairDreamingArtifacts({
+        workspaceDir,
+      });
       return {
         changed: repair.changed,
         archiveDir: repair.archiveDir,
@@ -509,10 +521,60 @@ export const createDoctorHandlers = (): GatewayRequestHandlers => ({
       };
     },
   ),
+  "doctor.memory.clearProvenance": async ({ respond, context, params }) => {
+    // Owner-reviewed release of an `untrusted` provenance record (fork: gochiuma).
+    const target = resolveDoctorMemoryTarget(context, params, respond);
+    if (!target) {
+      return;
+    }
+    const record = (params ?? {}) as { path?: unknown; sha256?: unknown };
+    if (
+      typeof record.path !== "string" ||
+      typeof record.sha256 !== "string" ||
+      !/^[a-fA-F0-9]{64}$/u.test(record.sha256)
+    ) {
+      respond(
+        false,
+        undefined,
+        errorShape(ErrorCodes.INVALID_REQUEST, "path and sha256 (64 hex) are required"),
+      );
+      return;
+    }
+    const absolute = path.resolve(target.workspaceDir, record.path);
+    if (!absolute.startsWith(path.resolve(target.workspaceDir) + path.sep)) {
+      respond(
+        false,
+        undefined,
+        errorShape(ErrorCodes.INVALID_REQUEST, "path must stay inside the workspace"),
+      );
+      return;
+    }
+    let content: string;
+    try {
+      content = await fs.readFile(absolute, "utf8");
+    } catch {
+      respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, "file not found"));
+      return;
+    }
+    const outcome = await clearReviewedUntrustedMemoryArtifactProvenance({
+      workspaceDir: target.workspaceDir,
+      relativePath: record.path,
+      reviewedContentSha256: record.sha256,
+      currentContent: content,
+    });
+    if (outcome === "cleared") {
+      // Bump mtime so the memory index re-reads the file and reclassifies its chunks.
+      const now = new Date();
+      await fs.utimes(absolute, now, now).catch(() => undefined);
+    }
+    respond(true, { agentId: target.agentId, path: record.path, outcome }, undefined);
+  },
   "doctor.memory.dedupeDreamDiary": memoryActionHandler(
     "dedupeDreamDiary",
     async ({ workspaceDir }) => {
-      const dedupe = await memoryCoreRuntime.dedupeDreamDiaryEntries({ workspaceDir });
+      const dedupe = await memoryCoreRuntime.dedupeDreamDiaryEntries({
+        workspaceDir,
+      });
       const dreamDiary = await readDreamDiary(workspaceDir);
       return {
         path: dreamDiary.path,

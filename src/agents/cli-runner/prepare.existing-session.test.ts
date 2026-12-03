@@ -398,7 +398,7 @@ async function assertStoredConversationSurvivesUpgrade(toolSearch: boolean | und
     expect(turn.prompt).not.toContain("OpenClaw resumed this CLI session");
   }
   expect(nativeSkillsPlugin).not.toHaveBeenCalled();
-  // No other account ran this chat, so the fresh session receives its saved history.
+  // fork: the earlier turns are replayed (upstream now does too when no other account ran this chat).
   expect(sent[0]?.prompt).toContain("<conversation_history>");
   expect(sent[0]?.prompt).toContain("User: Remember UPGRADE-HISTORY-42.");
   expect(sent[0]?.prompt).toContain(

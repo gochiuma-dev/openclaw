@@ -330,7 +330,7 @@ class ChatReaderScrollControllerTest {
   }
 
   @Test
-  fun questionTerminalStateAndHydratedAnswersChangeContentVersion() {
+  fun questionTerminalStateChangesContentVersionAndUnpinsTheCard() {
     val pending =
       ChatQuestionPrompt(
         QuestionRecord(
@@ -358,8 +358,20 @@ class ChatReaderScrollControllerTest {
         ),
       )
 
+    val submittingTimeline = questionTimeline(pending.copy(submitting = true))
+
     assertNotEquals(pendingTimeline.latestContentVersion, unavailableTimeline.latestContentVersion)
-    assertNotEquals(answeredWithoutValues.latestContentVersion, answeredWithValues.latestContentVersion)
+    assertNotEquals(pendingTimeline.latestContentVersion, answeredWithoutValues.latestContentVersion)
+    // fork: open questions stay pinned; finished ones leave the composer area.
+    assertTrue(pendingTimeline.items.any { it is ChatTimelineItem.QuestionPrompt })
+    assertTrue(submittingTimeline.items.any { it is ChatTimelineItem.QuestionPrompt })
+    for (finished in listOf(unavailableTimeline, answeredWithoutValues, answeredWithValues)) {
+      assertTrue(finished.items.none { it is ChatTimelineItem.QuestionPrompt })
+    }
+    val cancelled = questionTimeline(pending.copy(record = pending.record.copy(status = "cancelled")))
+    val expired = questionTimeline(pending.copy(record = pending.record.copy(status = "expired")))
+    assertTrue(cancelled.items.none { it is ChatTimelineItem.QuestionPrompt })
+    assertTrue(expired.items.none { it is ChatTimelineItem.QuestionPrompt })
   }
 
   @Test
