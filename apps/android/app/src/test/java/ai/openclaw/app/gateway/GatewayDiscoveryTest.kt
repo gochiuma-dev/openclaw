@@ -246,6 +246,52 @@ class GatewayDiscoveryTest {
   }
 
   @Test
+  fun discoveryDoesNotBrowseUntilActivated() {
+    val context = RuntimeEnvironment.getApplication()
+    val nsd = shadowOf(context.getSystemService(NsdManager::class.java))
+    val discovery = GatewayDiscovery(context, scope)
+
+    assertTrue(nsd.getDiscoveryListeners("_openclaw-gw._tcp.").isNullOrEmpty())
+    assertEquals(false, discovery.isActive)
+  }
+
+  @Test
+  fun deactivatingDiscoveryStopsBrowseAndReleasesServiceCallbacks() {
+    val harness = modernDiscovery()
+    val registration = harness.found(modernService("192.0.2.10"))
+    registration.deliver { onServiceUpdated(modernService("192.0.2.10")) }
+    assertEquals(1, harness.discovery.gateways.value.size)
+
+    harness.discovery.setActive(false)
+
+    assertEquals(false, harness.discovery.isActive)
+    assertTrue(
+      harness.nsd
+        .getDiscoveryListeners("_openclaw-gw._tcp.")
+        .orEmpty()
+        .none { it === harness.listener },
+    )
+    assertEquals(1, harness.nsd.unregistered.size)
+    // The last known endpoint stays selectable after the browse stops.
+    assertEquals(1, harness.discovery.gateways.value.size)
+
+    // A late callback from the stopped browse must not start a new resolution.
+    val before = harness.nsd.registrations.size
+    harness.listener.onServiceFound(modernService("192.0.2.11").apply { serviceName = "Late" })
+    assertEquals(before, harness.nsd.registrations.size)
+  }
+
+  @Test
+  fun reactivatingDiscoveryRegistersAFreshListener() {
+    val harness = modernDiscovery()
+    harness.discovery.setActive(false)
+    harness.discovery.setActive(true)
+
+    val listeners = harness.nsd.getDiscoveryListeners("_openclaw-gw._tcp.").orEmpty()
+    assertTrue(listeners.any { it !== harness.listener })
+  }
+
+  @Test
   @Config(sdk = [33])
   fun legacyDiscoveryAdvancesAfterResolutionFailure() {
     val harness = legacyDiscovery()
@@ -382,7 +428,7 @@ class GatewayDiscoveryTest {
   private fun legacyDiscovery(): LegacyDiscoveryHarness {
     val context = RuntimeEnvironment.getApplication()
     val nsd = shadowOf(context.getSystemService(NsdManager::class.java))
-    val discovery = GatewayDiscovery(context, scope)
+    val discovery = GatewayDiscovery(context, scope).also { it.setActive(true) }
     return LegacyDiscoveryHarness(discovery, nsd.getDiscoveryListeners("_openclaw-gw._tcp.")!!.single(), nsd)
   }
 
@@ -401,7 +447,7 @@ class GatewayDiscoveryTest {
   private fun modernDiscovery(): ModernDiscoveryHarness {
     val context = RuntimeEnvironment.getApplication()
     val nsd = shadowOf(context.getSystemService(NsdManager::class.java)) as ServiceInfoNsdShadow
-    val discovery = GatewayDiscovery(context, scope)
+    val discovery = GatewayDiscovery(context, scope).also { it.setActive(true) }
     return ModernDiscoveryHarness(discovery, nsd.getDiscoveryListeners("_openclaw-gw._tcp.")!!.single(), nsd)
   }
 
@@ -532,9 +578,12 @@ class ServiceInfoNsdShadow : ShadowNsdManager() {
     registrations.add(ServiceInfoRegistration(executor, callback))
   }
 
+  val unregistered = mutableListOf<NsdManager.ServiceInfoCallback>()
+
   @Implementation(minSdk = 34)
   override fun unregisterServiceInfoCallback(callback: NsdManager.ServiceInfoCallback) {
     // Like NsdManager, unregister does not cancel listener lambdas already captured for delivery.
+    unregistered.add(callback)
   }
 }
 

@@ -2136,6 +2136,7 @@ class GatewaySession(
           json.decodeFromJsonElement(GatewayEventFrame.serializer(), frame)
         }.getOrNull() ?: return
       val event = gatewayEvent.event
+      GatewayTrafficStats.recordEvent(event)
       val payloadJson = frame["payload"]?.toString()
       if (event == GatewayEvent.ConnectChallenge.rawValue) {
         if (!connectChallengeDeferred.isCompleted) {

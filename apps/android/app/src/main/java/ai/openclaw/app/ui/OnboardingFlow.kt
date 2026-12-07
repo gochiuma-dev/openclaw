@@ -291,6 +291,9 @@ internal fun onboardingMascotMood(
 
 private const val NODE_APPROVAL_REFRESH_OBSERVE_TIMEOUT_MS = 750L
 private const val NODE_APPROVAL_AUTO_REFRESH_MS = 2_000L
+
+/** Shorter than the runtime's discovery window so a visible picker never lets it lapse. */
+internal const val GATEWAY_DISCOVERY_RENEW_MS = 60_000L
 private const val ANDROID_SETUP_GUIDE_URL = "https://docs.openclaw.ai/platforms/android"
 private val OnboardingHorizontalPadding = 24.dp
 private val OnboardingTopPadding = 12.dp
@@ -462,7 +465,11 @@ fun OnboardingFlow(
 
     LaunchedEffect(step) {
       if (step == OnboardingStep.Gateway || step == OnboardingStep.Manual) {
-        viewModel.startGatewayDiscovery()
+        // Discovery is a bounded window in the runtime; renew it while this step is shown.
+        while (true) {
+          viewModel.startGatewayDiscovery()
+          delay(GATEWAY_DISCOVERY_RENEW_MS)
+        }
       }
     }
 

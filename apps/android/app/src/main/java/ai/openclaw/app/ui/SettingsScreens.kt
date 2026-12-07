@@ -176,6 +176,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.DateFormat
 import java.util.Date
@@ -1667,7 +1668,13 @@ private fun GatewaySettingsScreen(
   }
 
   // Keep discovery available to the disclosed list, as in onboarding.
-  LaunchedEffect(Unit) { viewModel.startGatewayDiscovery() }
+  // The runtime stops browsing when the window lapses, so renew it while this screen is shown.
+  LaunchedEffect(Unit) {
+    while (true) {
+      viewModel.startGatewayDiscovery()
+      delay(GATEWAY_DISCOVERY_RENEW_MS)
+    }
+  }
 
   fun connectGateway(useSetupCode: Boolean) {
     val plan =
