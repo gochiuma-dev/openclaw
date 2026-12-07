@@ -46,6 +46,7 @@ import ai.openclaw.app.gateway.GatewayUpdateAvailableSummary
 import ai.openclaw.app.gateway.NativeControlUiCredential
 import ai.openclaw.app.gateway.NetworkMonitor
 import ai.openclaw.app.gateway.NodeEventSendOutcome
+import ai.openclaw.app.gateway.awaitGatewayReconnectSignal
 import ai.openclaw.app.gateway.buildNativeControlUiConnectAuth
 import ai.openclaw.app.gateway.decideGatewayTlsTrust
 import ai.openclaw.app.gateway.formatGatewayAuthority
@@ -185,6 +186,20 @@ import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 private const val LEGACY_METADATA_REFRESH_INTERVAL_MS = 30_000L
+internal const val GATEWAY_DISCOVERY_UI_WINDOW_MS = 90_000L
+internal const val GATEWAY_DISCOVERY_BURST_MS = 45_000L
+
+/**
+ * Whether mDNS discovery should browse now. A connected gateway needs no browse unless a picker is
+ * open; a disconnected app browses continuously only while visible, otherwise in bounded bursts.
+ */
+internal fun gatewayDiscoveryShouldRun(
+  foreground: Boolean,
+  connected: Boolean,
+  uiRequested: Boolean,
+  burstActive: Boolean,
+): Boolean = uiRequested || (!connected && (foreground || burstActive))
+
 private const val MAX_PENDING_NOTIFICATION_EVENTS = 128
 private const val NODE_APPROVAL_COMMAND_FRESH_MS = 30_000L
 private const val CRON_RUN_TRACKING_POLL_MS = 2_000L
@@ -963,7 +978,18 @@ class NodeRuntime internal constructor(
   private val _activeAudioInputDevicePreference = MutableStateFlow<String?>(null)
   val activeAudioInputDevicePreference: StateFlow<String?> = _activeAudioInputDevicePreference.asStateFlow()
 
-  private val discovery = GatewayDiscovery(appContext, scope = scope)
+  // Discovery demand (see gatewayDiscoveryShouldRun). Declared before discovery: its network
+  // callback may fire on a ConnectivityThread before this constructor finishes.
+  private val discoveryUiRequestUntilMs = AtomicLong(0L)
+  private val discoveryBurstUntilMs = AtomicLong(0L)
+  private val discoveryPolicyWake = Channel<Unit>(Channel.CONFLATED)
+  private val discovery =
+    GatewayDiscovery(
+      appContext,
+      scope = scope,
+      // A new default network may carry a gateway at a new address; look briefly, then stop.
+      onActiveNetworkChanged = { extendGatewayDiscoveryWindow(discoveryBurstUntilMs, GATEWAY_DISCOVERY_BURST_MS) },
+    )
   val gateways: StateFlow<List<GatewayEndpoint>> = discovery.gateways
 
   private val identityStore = DeviceIdentityStore.withPrefs(appContext, prefs)
@@ -3019,6 +3045,12 @@ class NodeRuntime internal constructor(
           autoConnectIfNeeded()
         }
       }
+      scope.launch(Dispatchers.Default) { runGatewayDiscoveryPolicy() }
+      scope.launch(Dispatchers.Default) {
+        combine(_isForeground, _gatewayConnectionDisplay.map { it.isConnected }) { foreground, connected -> foreground to connected }
+          .distinctUntilChanged()
+          .collect { discoveryPolicyWake.trySend(Unit) }
+      }
       scope.launch(Dispatchers.Default) {
         combine(
           prefs.gatewayRegistry.entries,
@@ -3067,6 +3099,62 @@ class NodeRuntime internal constructor(
         // its Home model picker cannot stay empty until the user refreshes manually.
         if (operatorSession.isReady()) wearProxyBridge()?.publishResync()
       }
+    }
+  }
+
+  /**
+   * Keeps mDNS discovery running for a bounded window while a gateway picker is on screen.
+   * Pickers renew the window while they stay composed; when they leave it simply expires.
+   */
+  fun requestGatewayDiscovery(windowMs: Long = GATEWAY_DISCOVERY_UI_WINDOW_MS) {
+    extendGatewayDiscoveryWindow(discoveryUiRequestUntilMs, windowMs)
+  }
+
+  private fun extendGatewayDiscoveryWindow(
+    untilMs: AtomicLong,
+    windowMs: Long,
+  ) {
+    val until = SystemClock.elapsedRealtime() + windowMs
+    untilMs.updateAndGet { maxOf(it, until) }
+    discoveryPolicyWake.trySend(Unit)
+  }
+
+  /**
+   * Single owner of [GatewayDiscovery.setActive]. An unbounded NSD browse kept the Wi-Fi multicast
+   * lock and mDNS sockets alive for the process lifetime, so discovery now runs only when it can
+   * change an outcome: a picker is visible, the app is open without a gateway, or for a short burst
+   * after the gateway drops or the default network changes.
+   */
+  private suspend fun runGatewayDiscoveryPolicy() {
+    var wasConnected: Boolean? = null
+    try {
+      while (true) {
+        val now = SystemClock.elapsedRealtime()
+        val connected = _gatewayConnectionDisplay.value.isConnected
+        if (wasConnected != false && !connected) {
+          // Cold start and every drop get one bounded look for a moved/re-advertised gateway.
+          discoveryBurstUntilMs.updateAndGet { maxOf(it, now + GATEWAY_DISCOVERY_BURST_MS) }
+        }
+        wasConnected = connected
+        val uiUntil = discoveryUiRequestUntilMs.get()
+        val burstUntil = discoveryBurstUntilMs.get()
+        discovery.setActive(
+          gatewayDiscoveryShouldRun(
+            foreground = _isForeground.value,
+            connected = connected,
+            uiRequested = now < uiUntil,
+            burstActive = now < burstUntil,
+          ),
+        )
+        val nextDeadline = listOf(uiUntil, burstUntil).filter { it > now }.minOrNull()
+        if (nextDeadline == null) {
+          discoveryPolicyWake.receive()
+        } else {
+          awaitGatewayReconnectSignal(discoveryPolicyWake, nextDeadline - now)
+        }
+      }
+    } finally {
+      discovery.setActive(false)
     }
   }
 
@@ -3130,7 +3218,9 @@ class NodeRuntime internal constructor(
             Log.w("OpenClawNode", "node.host.stats could not be published")
             loggedFailure = true
           }
-          delay(NodeHostStatsReporter.INTERVAL_MS)
+          // Stats only feed dashboards; while nobody is looking at the phone, report less often
+          // so this loop does not wake the radio every minute.
+          delay(if (_isForeground.value) NodeHostStatsReporter.INTERVAL_MS else NodeHostStatsReporter.BACKGROUND_INTERVAL_MS)
         }
       }
   }

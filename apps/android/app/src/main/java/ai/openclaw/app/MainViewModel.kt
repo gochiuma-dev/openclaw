@@ -479,11 +479,17 @@ class MainViewModel internal constructor(
    * Starts the node runtime off the main thread so fresh installs can render
    * the shell before encrypted prefs, device identity, and gateway setup warm up.
    */
+  @Volatile private var gatewayDiscoveryRequestedBeforeRuntime = false
+
   private fun queueRuntimeStartup() {
     if (runtimeRef.value != null || runtimeStartupQueued) return
     runtimeStartupQueued = true
     viewModelScope.launch(Dispatchers.Default) {
-      runCatching { ensureRuntime() }
+      val runtime = runCatching { ensureRuntime() }.getOrNull()
+      if (runtime != null && gatewayDiscoveryRequestedBeforeRuntime) {
+        gatewayDiscoveryRequestedBeforeRuntime = false
+        runtime.requestGatewayDiscovery()
+      }
       runtimeStartupQueued = false
     }
   }
@@ -770,8 +776,7 @@ class MainViewModel internal constructor(
    * Names of the edge-proxy headers stored for one gateway. Only the names cross into the UI:
    * the values are credentials, and the editor is built so it never needs to read one back.
    */
-  internal suspend fun gatewayCustomHeaderNames(stableId: String): List<String> =
-    withContext(Dispatchers.IO) { prefs.loadGatewayCustomHeaders(stableId).keys.toList() }
+  internal suspend fun gatewayCustomHeaderNames(stableId: String): List<String> = withContext(Dispatchers.IO) { prefs.loadGatewayCustomHeaders(stableId).keys.toList() }
 
   /** Auth replacement retires the old gateway identity, including every retained composer owner. */
   internal suspend fun clearChatComposerGateway(stableId: String) {
@@ -1296,7 +1301,13 @@ class MainViewModel internal constructor(
     launchGatewayConnectionOperation { runtime, isCurrent -> runtime.refreshGatewayConnection(isCurrent, manualTlsTrust = true) }
   }
 
+  /** Opens (or renews) a bounded discovery window; gateway pickers call this while visible. */
   fun startGatewayDiscovery() {
+    runtimeRef.value?.let {
+      it.requestGatewayDiscovery()
+      return
+    }
+    gatewayDiscoveryRequestedBeforeRuntime = true
     queueRuntimeStartup()
   }
 

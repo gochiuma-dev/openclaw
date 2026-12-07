@@ -13,6 +13,7 @@ import android.util.Log
 import androidx.annotation.RequiresApi
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -60,10 +61,18 @@ private fun createLegacyDnsResolver(): DnsResolver = DnsResolver.getInstance()
 
 /**
  * Watches local DNS-SD and optional wide-area DNS-SD for reachable OpenClaw gateways.
+ *
+ * Discovery is demand-driven: nothing is browsed until [setActive] turns it on, and turning it off
+ * stops the NSD browse, releases every per-service resolution, and ends wide-area polling. An NSD
+ * browse keeps the platform's mDNS sockets and Wi-Fi multicast lock alive and queries every ~20s,
+ * so leaving it running for the process lifetime costs radio wakeups even while a gateway is
+ * already connected.
  */
 class GatewayDiscovery(
   context: Context,
   private val scope: CoroutineScope,
+  /** Called when the default network changes; lets the owner open a short discovery window. */
+  private val onActiveNetworkChanged: () -> Unit = {},
 ) {
   private val nsd = context.getSystemService(NsdManager::class.java)
   private val connectivity = context.getSystemService(ConnectivityManager::class.java)
@@ -88,58 +97,96 @@ class GatewayDiscovery(
   // Legacy NSD callbacks share one handler and one resolve slot, which only a terminal callback releases.
   private val legacyResolutions = ArrayDeque<LegacyResolution>()
 
+  // Guarded by discoveryLock.
+  private var active = false
+  private var localListener: NsdManager.DiscoveryListener? = null
+  private var localDiscoveryNetwork: Network? = null
+  private var unicastJob: Job? = null
+  private var networkRestartJob: Job? = null
+  private var lastDefaultNetwork: Network? = null
+
   private val networkCallback =
     object : ConnectivityManager.NetworkCallback() {
       override fun onAvailable(network: Network) {
         availableNetworks.add(network)
+        onNetworksChanged()
       }
 
       override fun onLost(network: Network) {
         availableNetworks.remove(network)
+        onNetworksChanged()
       }
     }
 
-  private val discoveryListener =
-    object : NsdManager.DiscoveryListener {
-      override fun onStartDiscoveryFailed(
-        serviceType: String,
-        errorCode: Int,
-      ) {}
-
-      override fun onStopDiscoveryFailed(
-        serviceType: String,
-        errorCode: Int,
-      ) {}
-
-      override fun onDiscoveryStarted(serviceType: String) {}
-
-      override fun onDiscoveryStopped(serviceType: String) {}
-
-      override fun onServiceFound(serviceInfo: NsdServiceInfo) {
-        if (serviceInfo.serviceType != this@GatewayDiscovery.serviceType) return
-        updateDiscovery { resolve(serviceInfo) }
-      }
-
-      override fun onServiceLost(serviceInfo: NsdServiceInfo) =
-        updateDiscovery {
-          val serviceName = BonjourEscapes.decode(serviceInfo.serviceName)
-          val id = stableId(serviceName, "local.")
-          localById.remove(id)
-          unregisterServiceInfoCallback(id)
-        }
-    }
+  /** True while an NSD browse (and wide-area polling, if configured) is running. */
+  val isActive: Boolean
+    get() = synchronized(discoveryLock) { active }
 
   init {
     startNetworkTracking()
-    startLocalDiscovery()
-    if (!wideAreaDomain.isNullOrBlank()) {
-      startUnicastDiscovery(wideAreaDomain)
+  }
+
+  /**
+   * Starts or stops discovery. Idempotent; safe from any thread. Stopping keeps the last resolved
+   * endpoints so a known gateway stays selectable, but releases every OS-side mDNS registration.
+   */
+  fun setActive(value: Boolean) {
+    synchronized(discoveryLock) {
+      if (active == value) return
+      active = value
+      if (value) {
+        startLocalDiscoveryLocked()
+        if (!wideAreaDomain.isNullOrBlank()) startUnicastDiscovery(wideAreaDomain)
+      } else {
+        networkRestartJob?.cancel()
+        networkRestartJob = null
+        stopLocalDiscoveryLocked()
+        unicastJob?.cancel()
+        unicastJob = null
+      }
     }
+  }
+
+  private fun onNetworksChanged() {
+    val current = connectivity?.activeNetwork
+    val changed =
+      synchronized(discoveryLock) {
+        if (current == lastDefaultNetwork) return
+        lastDefaultNetwork = current
+        if (active) scheduleNetworkRestartLocked()
+        true
+      }
+    if (changed) {
+      try {
+        onActiveNetworkChanged()
+      } catch (err: Throwable) {
+        Log.w(logTag, "network change callback threw: ${err.message ?: err::class.java.simpleName}")
+      }
+    }
+  }
+
+  private fun scheduleNetworkRestartLocked() {
+    networkRestartJob?.cancel()
+    // Network callbacks arrive in bursts (lost + available + capabilities); restart once they settle.
+    networkRestartJob =
+      scope.launch {
+        delay(NETWORK_RESTART_SETTLE_MS)
+        synchronized(discoveryLock) {
+          if (!active) return@synchronized
+          if (localListener != null && localDiscoveryNetwork == connectivity?.activeNetwork) return@synchronized
+          // The browse is bound to sockets on the old network; stop it before browsing the new one so
+          // the platform does not keep polling a closed per-network socket.
+          stopLocalDiscoveryLocked()
+          updateDiscoveryLocked { localById.clear() }
+          startLocalDiscoveryLocked()
+        }
+      }
   }
 
   private fun startNetworkTracking() {
     val cm = connectivity ?: return
     cm.activeNetwork?.let(availableNetworks::add)
+    lastDefaultNetwork = cm.activeNetwork
     try {
       // Track app-visible networks, including VPNs, so wide-area DNS can prefer split-DNS
       // answers even when Android's active network is not the VPN.
@@ -149,25 +196,88 @@ class GatewayDiscovery(
     }
   }
 
-  private fun startLocalDiscovery() {
+  private fun newDiscoveryListener(): NsdManager.DiscoveryListener =
+    object : NsdManager.DiscoveryListener {
+      override fun onStartDiscoveryFailed(
+        serviceType: String,
+        errorCode: Int,
+      ) {
+        // A failed start never registered; forget it so the next activation can retry.
+        synchronized(discoveryLock) { if (localListener === this) localListener = null }
+        Log.w(logTag, "mDNS discovery failed to start: $errorCode")
+      }
+
+      override fun onStopDiscoveryFailed(
+        serviceType: String,
+        errorCode: Int,
+      ) {
+        Log.w(logTag, "mDNS discovery failed to stop: $errorCode")
+      }
+
+      override fun onDiscoveryStarted(serviceType: String) {}
+
+      override fun onDiscoveryStopped(serviceType: String) {}
+
+      override fun onServiceFound(serviceInfo: NsdServiceInfo) {
+        if (serviceInfo.serviceType != this@GatewayDiscovery.serviceType) return
+        updateDiscovery {
+          // Callbacks from a stopped browse may still be queued on the NSD handler.
+          if (localListener === this) resolve(serviceInfo)
+        }
+      }
+
+      override fun onServiceLost(serviceInfo: NsdServiceInfo) =
+        updateDiscovery {
+          if (localListener !== this) return@updateDiscovery
+          val serviceName = BonjourEscapes.decode(serviceInfo.serviceName)
+          val id = stableId(serviceName, "local.")
+          localById.remove(id)
+          unregisterServiceInfoCallback(id)
+        }
+    }
+
+  private fun startLocalDiscoveryLocked() {
+    if (localListener != null) return
+    // A listener object cannot be registered twice; each browse gets a fresh one.
+    val listener = newDiscoveryListener()
+    localListener = listener
+    localDiscoveryNetwork = connectivity?.activeNetwork
     try {
-      nsd.discoverServices(serviceType, NsdManager.PROTOCOL_DNS_SD, discoveryListener)
-    } catch (_: Throwable) {
-      // ignore (best-effort)
+      nsd.discoverServices(serviceType, NsdManager.PROTOCOL_DNS_SD, listener)
+    } catch (err: Throwable) {
+      if (localListener === listener) localListener = null
+      Log.w(logTag, "mDNS discovery start threw: ${err.message ?: err::class.java.simpleName}")
     }
   }
 
-  private fun startUnicastDiscovery(domain: String) {
-    scope.launch(Dispatchers.IO) {
-      while (true) {
-        try {
-          refreshUnicast(domain)
-        } catch (_: Throwable) {
-          // ignore (best-effort)
-        }
-        delay(5000)
-      }
+  private fun stopLocalDiscoveryLocked() {
+    val listener = localListener ?: return
+    localListener = null
+    localDiscoveryNetwork = null
+    try {
+      nsd.stopServiceDiscovery(listener)
+    } catch (_: Throwable) {
+      // Not registered (start failed or already stopped by the platform).
     }
+    // Per-service callbacks keep their own mDNS queries running; release them with the browse.
+    serviceInfoCallbacks.keys.toList().forEach(::unregisterServiceInfoCallback)
+  }
+
+  private fun startUnicastDiscovery(domain: String) {
+    unicastJob?.cancel()
+    unicastJob =
+      scope.launch(Dispatchers.IO) {
+        while (true) {
+          try {
+            refreshUnicast(domain)
+          } catch (err: kotlinx.coroutines.CancellationException) {
+            throw err
+          } catch (_: Throwable) {
+            // ignore (best-effort)
+          }
+          delay(UNICAST_REFRESH_INTERVAL_MS)
+        }
+      }
   }
 
   private fun resolve(serviceInfo: NsdServiceInfo) {
@@ -314,18 +424,25 @@ class GatewayDiscovery(
 
   private fun updateDiscovery(update: () -> Unit) {
     // Registration authority, endpoint mutations and publication are one transition across all producers.
-    synchronized(discoveryLock) {
-      update()
-      _gateways.value =
-        // Merge local and wide-area results deterministically for stable UI selection.
-        (localById.values + unicastById.values).sortedBy { it.name.lowercase() }
-    }
+    synchronized(discoveryLock) { updateDiscoveryLocked(update) }
+  }
+
+  private fun updateDiscoveryLocked(update: () -> Unit) {
+    update()
+    _gateways.value =
+      // Merge local and wide-area results deterministically for stable UI selection.
+      (localById.values + unicastById.values).sortedBy { it.name.lowercase() }
   }
 
   private fun stableId(
     serviceName: String,
     domain: String,
   ): String = "$serviceType|$domain|${normalizeName(serviceName)}"
+
+  private companion object {
+    const val NETWORK_RESTART_SETTLE_MS = 1_500L
+    const val UNICAST_REFRESH_INTERVAL_MS = 15_000L
+  }
 
   private fun normalizeName(raw: String): String = raw.trim().split(Regex("\\s+")).joinToString(" ")
 

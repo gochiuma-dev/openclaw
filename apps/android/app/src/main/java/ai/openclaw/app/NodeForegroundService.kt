@@ -36,6 +36,12 @@ class NodeForegroundService : Service() {
   private var observedRuntime: NodeRuntime? = null
   private var wakeMicrophoneGranted = false
 
+  // What the last startForeground() declared. Status text changes (Connecting…/Connected) only need
+  // a notification update; re-entering startForeground() for each one shows up as another FGS start
+  // in batterystats and re-evaluates while-in-use permissions every time.
+  private var appliedServiceTypes: Int? = null
+  private var appliedContent: Pair<String, String>? = null
+
   override fun onCreate() {
     super.onCreate()
     ensureChannel()
@@ -44,7 +50,7 @@ class NodeForegroundService : Service() {
         title = nativeString("OpenClaw Node"),
         text = nativeString("Starting…"),
       )
-    startForegroundWithTypes(notification = initial)
+    startForegroundWithTypes(notification = initial, content = nativeString("OpenClaw Node") to nativeString("Starting…"))
     running = this
   }
 
@@ -125,6 +131,7 @@ class NodeForegroundService : Service() {
 
       startForegroundWithTypes(
         notification = buildNotification(title = title, text = text),
+        content = title to text,
       )
     }
   }
@@ -169,18 +176,14 @@ class NodeForegroundService : Service() {
   /** Re-declares the foreground service types for [mode]; must run on the main thread. */
   private fun applyVoiceCaptureMode(mode: VoiceCaptureMode) {
     voiceCaptureMode = mode
-    startForegroundWithTypes(
-      notification =
-        buildNotification(
-          title = nativeString("OpenClaw Node"),
-          text =
-            if (voiceCaptureMode == VoiceCaptureMode.TalkMode) {
-              nativeString("Talk mode active")
-            } else {
-              nativeString("Connected")
-            },
-        ),
-    )
+    val title = nativeString("OpenClaw Node")
+    val text =
+      if (voiceCaptureMode == VoiceCaptureMode.TalkMode) {
+        nativeString("Talk mode active")
+      } else {
+        nativeString("Connected")
+      }
+    startForegroundWithTypes(notification = buildNotification(title = title, text = text), content = title to text)
   }
 
   override fun onDestroy() {
@@ -236,7 +239,10 @@ class NodeForegroundService : Service() {
       .build()
   }
 
-  private fun startForegroundWithTypes(notification: Notification) {
+  private fun startForegroundWithTypes(
+    notification: Notification,
+    content: Pair<String, String>,
+  ) {
     val wakeRequested =
       observedRuntime?.let {
         (application as NodeApp).nodeServiceStartAllowed &&
@@ -250,6 +256,14 @@ class NodeForegroundService : Service() {
       )
     val serviceTypes =
       if (wakeRequested) baseTypes or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else baseTypes
+    val retryRefusedWakeGrant = wakeRequested && !wakeMicrophoneGranted
+    if (shouldOnlyUpdateForegroundNotification(appliedServiceTypes, serviceTypes, retryRefusedWakeGrant)) {
+      if (appliedContent != content) {
+        getSystemService(NotificationManager::class.java)?.notify(NOTIFICATION_ID, notification)
+        appliedContent = content
+      }
+      return
+    }
     var wakeGranted = wakeRequested
     try {
       // Refresh while-in-use eligibility even if a sticky service was created in the background.
@@ -263,6 +277,8 @@ class NodeForegroundService : Service() {
       wakeGranted = false
     }
     wakeMicrophoneGranted = wakeGranted
+    appliedServiceTypes = serviceTypes
+    appliedContent = content
     observedRuntime?.setVoiceWakeBackgroundListeningAllowed(wakeGranted)
   }
 
@@ -365,6 +381,16 @@ class NodeForegroundService : Service() {
       }
   }
 }
+
+/**
+ * True when the service is already foreground with the same declared types, so only the visible
+ * notification may need to change. A refused microphone grant is retried by a full start.
+ */
+internal fun shouldOnlyUpdateForegroundNotification(
+  appliedServiceTypes: Int?,
+  requestedServiceTypes: Int,
+  retryRefusedWakeGrant: Boolean,
+): Boolean = appliedServiceTypes == requestedServiceTypes && !retryRefusedWakeGrant
 
 internal fun foregroundServiceTypes(
   voiceMode: VoiceCaptureMode,
