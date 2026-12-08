@@ -378,6 +378,26 @@ android {
     versionName = openClawAndroidVersionName
     buildConfigField("String", "GIT_COMMIT", "\"$openClawBuildCommit\"")
     buildConfigField("String", "BUILD_TIMESTAMP", "\"$openClawBuildTimestamp\"")
+    // fork: Firebase client config for FCM wakes. Empty values leave push disabled. Supplied by CI
+    // secrets / local gradle properties; never committed (the fork repository is public).
+    for (
+    (field, property) in
+    listOf(
+      "FCM_APP_ID" to "OPENCLAW_FCM_APP_ID",
+      "FCM_API_KEY" to "OPENCLAW_FCM_API_KEY",
+      "FCM_PROJECT_ID" to "OPENCLAW_FCM_PROJECT_ID",
+      "FCM_SENDER_ID" to "OPENCLAW_FCM_SENDER_ID",
+    )
+    ) {
+      val value =
+        providers
+          .gradleProperty(property)
+          .orNull
+          ?.trim()
+          .orEmpty()
+          .replace("\"", "")
+      buildConfigField("String", field, "\"$value\"")
+    }
     ndk {
       // Support all major ABIs — native libs are tiny (~47 KB per ABI)
       abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64")
@@ -550,6 +570,8 @@ dependencies {
 
   implementation(project(":wear-shared"))
   implementation(libs.play.services.wearable)
+  // fork: FCM wakes the node instead of holding background WebSockets (see push/FcmPush.kt).
+  implementation(libs.firebase.messaging)
 
   implementation(libs.androidx.core.ktx)
   // AppCompat owns per-app locale persistence and Activity recreation on API 31-32.

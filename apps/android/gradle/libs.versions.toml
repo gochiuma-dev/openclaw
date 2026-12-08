@@ -36,6 +36,8 @@ material = "1.14.0"
 media3 = "1.11.1"
 okhttp = "5.5.1"
 play-services-wearable = "20.0.1"
+# fork: 25.0.x is the last line before getToken/onNewToken were deprecated for FID registration.
+firebase-messaging = "25.0.2"
 barcode-scanning = "17.3.0"
 robolectric = "4.17"
 room = "3.0.3"
@@ -102,6 +104,7 @@ media3-ui = { module = "androidx.media3:media3-ui", version.ref = "media3" }
 mockwebserver = { module = "com.squareup.okhttp3:mockwebserver", version.ref = "okhttp" }
 okhttp = { module = "com.squareup.okhttp3:okhttp", version.ref = "okhttp" }
 play-services-wearable = { module = "com.google.android.gms:play-services-wearable", version.ref = "play-services-wearable" }
+firebase-messaging = { module = "com.google.firebase:firebase-messaging", version.ref = "firebase-messaging" }
 robolectric = { module = "org.robolectric:robolectric", version.ref = "robolectric" }
 
 [plugins]

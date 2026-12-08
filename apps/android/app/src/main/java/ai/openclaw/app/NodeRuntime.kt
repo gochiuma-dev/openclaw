@@ -97,6 +97,7 @@ import ai.openclaw.app.node.resolveGatewayAccentArgb
 import ai.openclaw.app.node.resolveGatewayThemeFamily
 import ai.openclaw.app.node.resolveGatewayThemeMode
 import ai.openclaw.app.node.resolveProfileAccentArgb
+import ai.openclaw.app.push.FcmPush
 import ai.openclaw.app.systemagent.SystemAgentChatController
 import ai.openclaw.app.systemagent.SystemAgentGatewayAccess
 import ai.openclaw.app.voice.AndroidOnDeviceVoiceWakeRecognizer
@@ -1935,6 +1936,7 @@ class NodeRuntime internal constructor(
         }
         notificationOutbox.onConnected()
         publishNodePresenceAliveBeacon(NodePresenceAliveBeacon.Trigger.Connect)
+        registerPushTokenIfConnected()
         startNodeHostStatsReporting()
         refreshNodesDevices()
         val endpoint = connectedEndpoint
@@ -3204,6 +3206,34 @@ class NodeRuntime internal constructor(
     } finally {
       discovery.setActive(false)
     }
+  }
+
+  /**
+   * fork: binds this node's FCM token to the current pairing so the Gateway can wake it without a
+   * live socket. Runs after every node connect and on token rotation; best-effort.
+   */
+  fun registerPushTokenIfConnected() {
+    if (mode != NodeRuntimeMode.Live || !FcmPush.isConfigured) return
+    val gatewayId = nodeSession.currentEndpointStableId() ?: return
+    scope.launch(Dispatchers.IO) {
+      val token = FcmPush.currentToken(appContext) ?: return@launch
+      val sent =
+        nodeSession.sendNodeEventForEndpoint(
+          expectedEndpointStableId = gatewayId,
+          event = FcmPush.REGISTER_EVENT,
+          payloadJson = FcmPush.registrationPayload(token),
+          logFailure = false,
+        )
+      if (!sent) Log.w("OpenClaw/FcmPush", "push.fcm.register was not delivered")
+    }
+  }
+
+  /** fork: a Gateway FCM wake. Restore the node connection now instead of after backoff. */
+  fun handlePushWake(reason: String) {
+    if (mode != NodeRuntimeMode.Live) return
+    Log.i("OpenClaw/FcmPush", "wake reason=$reason nodeConnected=${_nodeConnected.value}")
+    if (_nodeConnected.value) return
+    retryGatewaySessionsAfterNetworkRestore()
   }
 
   /** Updates foreground state and triggers reconnect/presence behavior on app visibility changes. */

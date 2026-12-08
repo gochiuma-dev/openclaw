@@ -90,6 +90,14 @@
             android:name=".NodeForegroundService"
             android:exported="false"
             android:foregroundServiceType="${nodeForegroundServiceType}" />
+        <!-- fork: FCM wakes from the Gateway (push/FcmPush.kt). -->
+        <service
+            android:name=".push.OpenClawMessagingService"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>
         <service
             android:name=".wear.WearProxyListenerService"
             android:exported="true"

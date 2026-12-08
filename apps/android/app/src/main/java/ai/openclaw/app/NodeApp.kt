@@ -136,6 +136,9 @@ class NodeApp : Application() {
   override fun onCreate() {
     super.onCreate()
     NativeStringResources.install(this)
+    // fork: FirebaseMessagingService may start this process for a wake; Firebase must exist first.
+    ai.openclaw.app.push.FcmPush
+      .ensureInitialized(this)
     if (BuildConfig.DEBUG) {
       StrictMode.setThreadPolicy(
         StrictMode.ThreadPolicy

@@ -129,7 +129,9 @@ export const nodeEventHandlers: GatewayRequestHandlers = {
       }
       const { handleNodeEvent } = await import("../server-node-events.js");
       const apnsGeneration =
-        p.event === "push.apns.register" ? await captureNodePairingGeneration(nodeId) : null;
+        p.event === "push.apns.register" || p.event === "push.fcm.register"
+          ? await captureNodePairingGeneration(nodeId)
+          : null;
       const presenceAllowed =
         nodeSession !== undefined &&
         nodeSession.connId === client?.connId &&
