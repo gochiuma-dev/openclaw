@@ -151,6 +151,8 @@ class ConnectionManager internal constructor(
           // Android does not consume presence rosters; accept deltas to avoid unused full snapshots.
           add("presence-deltas")
           add("health-summary")
+          // Background sessions.subscribe opts out of roster transcript bodies (see SessionRosterMessageBodies).
+          add("roster-message-bodies-optional")
         },
       commands = emptyList(),
       permissions = emptyMap(),

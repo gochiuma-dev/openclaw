@@ -175,6 +175,7 @@ class ConnectionManagerTest {
         ConnectionManager.MODEL_SELECTION_POLICY_CLIENT_CAPABILITY,
         "presence-deltas",
         "health-summary",
+        "roster-message-bodies-optional",
       ),
       options.caps,
     )
@@ -191,6 +192,7 @@ class ConnectionManagerTest {
         ConnectionManager.MODEL_SELECTION_POLICY_CLIENT_CAPABILITY,
         "presence-deltas",
         "health-summary",
+        "roster-message-bodies-optional",
       ),
       options.caps,
     )

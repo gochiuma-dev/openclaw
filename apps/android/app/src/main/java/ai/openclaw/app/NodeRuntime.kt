@@ -733,6 +733,39 @@ internal class SessionObserverVisibility(
   }
 }
 
+/**
+ * Session roster events (`session.message`) carry full transcript bodies for every session by
+ * default. The phone renders bodies only for its open chat, so while it is in the background it
+ * asks the Gateway to omit them (`roster-message-bodies-optional`); returning to the foreground
+ * re-enables them and reports that the open transcript must be re-read.
+ */
+internal class SessionRosterMessageBodies(
+  private val wantBodies: () -> Boolean,
+  private val captureLease: () -> GatewaySession.RequestLease?,
+) {
+  private val mutex = Mutex()
+  private var appliedLease: GatewaySession.RequestLease? = null
+  private var appliedBodies: Boolean? = null
+
+  /** Returns true when bodies were re-enabled after being withheld on the current socket. */
+  suspend fun sync(): Boolean =
+    mutex.withLock {
+      val lease = captureLease() ?: return@withLock false
+      val want = wantBodies()
+      // Leases are captured per call; the applied one stays valid while its socket is current.
+      val appliedOnLease = appliedLease?.isCurrent() == true
+      if (appliedOnLease && appliedBodies == want) return@withLock false
+      val wasWithheld = appliedOnLease && appliedBodies == false
+      // A lost reply may still have applied; never skip the next sync on a stale confirmation.
+      appliedLease = null
+      appliedBodies = null
+      lease.request(GatewayMethod.SessionsSubscribe.rawValue, """{"includeMessageBodies":$want}""")
+      appliedLease = lease
+      appliedBodies = want
+      want && wasWithheld
+    }
+}
+
 /** Presentation of the connection owner's handoff, not saved intent or network health. */
 internal data class GatewayConnectionHandoff(
   val focusedStableId: String? = null,
@@ -1559,6 +1592,12 @@ class NodeRuntime internal constructor(
       captureLease = { operatorSession.captureRequestLease() },
     )
 
+  private val sessionRosterMessageBodies =
+    SessionRosterMessageBodies(
+      wantBodies = { _isForeground.value },
+      captureLease = { operatorSession.captureRequestLease() },
+    )
+
   internal val systemAgentChatController by lazy {
     SystemAgentChatController(
       scope = scope,
@@ -1868,6 +1907,15 @@ class NodeRuntime internal constructor(
       Log.d(
         "OpenClawRuntime",
         "sessions.observer.visibility failed: ${err.message ?: err::class.java.simpleName}",
+      )
+    }
+    try {
+      // Bodies withheld while backgrounded never reached the open transcript; re-read it.
+      if (sessionRosterMessageBodies.sync()) chat.refresh()
+    } catch (err: Throwable) {
+      Log.d(
+        "OpenClawRuntime",
+        "sessions.subscribe includeMessageBodies failed: ${err.message ?: err::class.java.simpleName}",
       )
     }
   }
