@@ -184,6 +184,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.DateFormat
 import java.util.Date
@@ -1520,6 +1521,7 @@ private fun PhoneCapabilitiesScreen(
     if (SensitiveFeatureConfig.accessibilityControlEnabled) {
       FlavorPhoneCapabilitiesSettings(viewModel)
     }
+    HealthConnectSettingsPanel(viewModel)
     ClawPanel(verticalArrangement = Arrangement.spacedBy(8.dp)) {
       Text(text = nativeString("Location"), style = ClawTheme.type.section, color = ClawTheme.colors.text)
       ClawSegmentedControl(
@@ -1651,6 +1653,14 @@ private fun GatewaySettingsScreen(
   var proxySaveFailure by remember { mutableStateOf<GatewayProxySaveResult?>(null) }
   var pendingRenameStableId by rememberSaveable { mutableStateOf<String?>(null) }
   val renameScope = rememberCoroutineScope()
+  val savedGatewayStableId =
+    remember(manualHost, manualPort, manualTls) {
+      GatewayEndpoint.manual(host = manualHost, port = manualPort, tlsEnabled = manualTls).stableId
+    }
+  var headerEditor by remember(savedGatewayStableId) { mutableStateOf(GatewayHeaderEditorState()) }
+  LaunchedEffect(savedGatewayStableId) {
+    headerEditor = gatewayHeaderEditorState(viewModel.gatewayCustomHeaderNames(savedGatewayStableId))
+  }
   val transport =
     remember(hostInput, tlsInput) {
       gatewayManualTransportPresentation(
@@ -1713,6 +1723,7 @@ private fun GatewaySettingsScreen(
       onConnect = { confirmed ->
         pendingGatewayReview = null
         viewModel.saveGatewayConfigAndConnect(confirmed)
+        headerEditor = headerEditor.committed()
       },
     )
   }
@@ -1840,6 +1851,7 @@ private fun GatewaySettingsScreen(
         tokenInput = if (useSetupCode) "" else tokenInput,
         bootstrapTokenInput = if (useSetupCode) "" else bootstrapTokenInput,
         passwordInput = if (useSetupCode) "" else passwordInput,
+        customHeaderDrafts = headerEditor.drafts(),
       )
     if (plan == null) {
       val message = nativeString("Enter a valid setup code or gateway address.")
@@ -2136,6 +2148,10 @@ private fun GatewaySettingsScreen(
           placeholder = "",
           label = nativeString("Password"),
           secret = true,
+        )
+        GatewayAdvancedHeadersSection(
+          state = headerEditor,
+          onStateChange = { headerEditor = it },
         )
         manualValidationText?.let {
           Text(text = it, style = ClawTheme.type.caption, color = ClawTheme.colors.warning)

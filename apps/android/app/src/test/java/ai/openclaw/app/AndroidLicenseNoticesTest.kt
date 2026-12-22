@@ -41,6 +41,7 @@ class AndroidLicenseNoticesTest {
         "AndroidX Browser",
         "AndroidX CameraX",
         "AndroidX Compose",
+        "AndroidX Health Connect",
         "AndroidX Media3",
         "AndroidX Room",
         "AndroidX SQLite",

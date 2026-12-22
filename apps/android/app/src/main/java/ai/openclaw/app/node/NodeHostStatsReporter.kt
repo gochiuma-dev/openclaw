@@ -10,6 +10,7 @@ import kotlinx.serialization.json.buildJsonObject
 internal object NodeHostStatsReporter {
   const val EVENT_NAME: String = "node.host.stats"
   const val INTERVAL_MS: Long = 60_000
+  const val BACKGROUND_INTERVAL_MS: Long = 5 * 60_000
 
   data class Sample(
     val cpuCount: Int,

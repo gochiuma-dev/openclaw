@@ -9,6 +9,12 @@ import {
   sendApnsBackgroundWake,
   shouldClearStoredApnsRegistration,
 } from "../../infra/push-apns.js";
+import {
+  clearFcmRegistrationIfCurrent,
+  loadFcmRegistration,
+  resolveFcmServiceAccountFromEnv,
+  sendFcmData,
+} from "../../infra/push-fcm.js";
 import { sleep } from "../../utils/sleep.js";
 import type { NodeSession } from "../node-registry.js";
 import type { NodeWakeAttempt } from "../node-wake-state-store.js";
@@ -26,6 +32,48 @@ import {
 import { resolveNodePushTransport } from "./node-push-transport.js";
 import { nodeInvokePolicy } from "./nodes-policy.js";
 import { isNodePushAttemptCurrent, resolveDispatchableNodeSession } from "./nodes.shared.js";
+
+/**
+ * fork: Android nodes register an FCM token instead of APNs. A wake is a high-priority data
+ * message; the app reconnects its node session when it receives one.
+ */
+async function sendFcmWakeIfRegistered(params: {
+  nodeId: string;
+  wakeReason: string;
+  pairingGeneration?: string;
+  signal?: AbortSignal;
+  markAttempted: () => void;
+}): Promise<Omit<NodeWakeAttempt, "durationMs"> | null> {
+  const registration = loadFcmRegistration(params.nodeId);
+  if (!registration) {
+    return null;
+  }
+  // A token registered by an earlier pairing must not wake (or reveal work to) a re-paired node.
+  if (params.pairingGeneration && registration.pairingGeneration !== params.pairingGeneration) {
+    return null;
+  }
+  const account = resolveFcmServiceAccountFromEnv();
+  if (!account.ok) {
+    return { available: false, throttled: false, path: "no-auth", apnsReason: account.error };
+  }
+  params.markAttempted();
+  const result = await sendFcmData({
+    account: account.value,
+    registration,
+    data: { type: "wake", reason: params.wakeReason },
+    signal: params.signal,
+  });
+  if (result.unregistered) {
+    clearFcmRegistrationIfCurrent(registration);
+  }
+  return {
+    available: true,
+    throttled: false,
+    path: result.ok ? "sent" : "send-error",
+    apnsStatus: result.status,
+    apnsReason: result.ok ? "fcm" : `fcm:${result.reason ?? "unknown"}`,
+  };
+}
 
 async function clearStaleApnsRegistrationIfNeeded(
   registration: NonNullable<Awaited<ReturnType<typeof loadApnsRegistration>>>,
@@ -82,6 +130,20 @@ export async function maybeWakeNodeWithApns(
             return withDuration({ available: false, throttled: false, path: "invalidated" });
           }
           if (!registration) {
+            const fcm = await sendFcmWakeIfRegistered({
+              nodeId,
+              wakeReason: opts?.wakeReason ?? "node.invoke",
+              pairingGeneration,
+              signal: lifecycle,
+              markAttempted: markWakeAttempted,
+            });
+            if (fcm) {
+              return withDuration(
+                (await isAttemptCurrent())
+                  ? fcm
+                  : { available: false, throttled: false, path: "invalidated" },
+              );
+            }
             return withDuration({ available: false, throttled: false, path: "no-registration" });
           }
 

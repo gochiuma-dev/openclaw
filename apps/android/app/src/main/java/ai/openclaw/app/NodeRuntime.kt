@@ -53,6 +53,7 @@ import ai.openclaw.app.gateway.InvokeResult
 import ai.openclaw.app.gateway.NativeControlUiCredential
 import ai.openclaw.app.gateway.NetworkMonitor
 import ai.openclaw.app.gateway.NodeEventSendOutcome
+import ai.openclaw.app.gateway.awaitGatewayReconnectSignal
 import ai.openclaw.app.gateway.buildNativeControlUiConnectAuth
 import ai.openclaw.app.gateway.decideGatewayTlsTrust
 import ai.openclaw.app.gateway.formatGatewayAuthority
@@ -80,6 +81,7 @@ import ai.openclaw.app.node.ContactsHandler
 import ai.openclaw.app.node.DebugHandler
 import ai.openclaw.app.node.DeviceHandler
 import ai.openclaw.app.node.DeviceNotificationListenerService
+import ai.openclaw.app.node.HealthHandler
 import ai.openclaw.app.node.InvokeDispatcher
 import ai.openclaw.app.node.LocationCaptureManager
 import ai.openclaw.app.node.LocationHandler
@@ -100,6 +102,7 @@ import ai.openclaw.app.node.resolveGatewayAccentArgb
 import ai.openclaw.app.node.resolveGatewayThemeFamily
 import ai.openclaw.app.node.resolveGatewayThemeMode
 import ai.openclaw.app.node.resolveProfileAccentArgb
+import ai.openclaw.app.push.FcmPush
 import ai.openclaw.app.systemagent.SystemAgentChatController
 import ai.openclaw.app.systemagent.SystemAgentGatewayAccess
 import ai.openclaw.app.voice.AndroidOnDeviceVoiceWakeRecognizer
@@ -109,6 +112,7 @@ import ai.openclaw.app.voice.PreviewVoiceWakeRecognizer
 import ai.openclaw.app.voice.SystemSpeechSpeaker
 import ai.openclaw.app.voice.TalkAudioPlayer
 import ai.openclaw.app.voice.TalkFailureNotice
+import ai.openclaw.app.voice.TalkModeGatewayConfigParser
 import ai.openclaw.app.voice.TalkModeManager
 import ai.openclaw.app.voice.TalkPttOnceStart
 import ai.openclaw.app.voice.TalkPttStopPayload
@@ -737,6 +741,39 @@ internal class SessionObserverVisibility(
   }
 }
 
+/**
+ * Session roster events (`session.message`) carry full transcript bodies for every session by
+ * default. The phone renders bodies only for its open chat, so while it is in the background it
+ * asks the Gateway to omit them (`roster-message-bodies-optional`); returning to the foreground
+ * re-enables them and reports that the open transcript must be re-read.
+ */
+internal class SessionRosterMessageBodies(
+  private val wantBodies: () -> Boolean,
+  private val captureLease: () -> GatewaySession.RequestLease?,
+) {
+  private val mutex = Mutex()
+  private var appliedLease: GatewaySession.RequestLease? = null
+  private var appliedBodies: Boolean? = null
+
+  /** Returns true when bodies were re-enabled after being withheld on the current socket. */
+  suspend fun sync(): Boolean =
+    mutex.withLock {
+      val lease = captureLease() ?: return@withLock false
+      val want = wantBodies()
+      // Leases are captured per call; the applied one stays valid while its socket is current.
+      val appliedOnLease = appliedLease?.isCurrent() == true
+      if (appliedOnLease && appliedBodies == want) return@withLock false
+      val wasWithheld = appliedOnLease && appliedBodies == false
+      // A lost reply may still have applied; never skip the next sync on a stale confirmation.
+      appliedLease = null
+      appliedBodies = null
+      lease.request(GatewayMethod.SessionsSubscribe.rawValue, """{"includeMessageBodies":$want}""")
+      appliedLease = lease
+      appliedBodies = want
+      want && wasWithheld
+    }
+}
+
 /** Presentation of the connection owner's handoff, not saved intent or network health. */
 internal data class GatewayConnectionHandoff(
   val focusedStableId: String? = null,
@@ -935,6 +972,8 @@ class NodeRuntime internal constructor(
     val connectAuth: ((nonce: String, signedAt: Long) -> JsonObject)? = null,
     val browserFocusAvailable: Boolean = false,
     val legacyAuth: (() -> JsonObject)? = null,
+    /** Operator edge-proxy headers, read at load time; the WebView sends them only to [baseUrl]'s HTTPS origin. */
+    val edgeHeaders: (() -> Map<String, String>)? = null,
   )
 
   private val appContext = context.applicationContext
@@ -1028,6 +1067,11 @@ class NodeRuntime internal constructor(
   private val motionHandler = MotionHandler(appContext = appContext)
 
   private val mobileUiHandler = MobileUiHandler()
+
+  private val healthHandler: HealthHandler =
+    HealthHandler(
+      appContext = appContext,
+    )
   private var lastMobileUiConnected = mobileUiHandler.isConnected.value
 
   private val invokeDispatcher: InvokeDispatcher =
@@ -1075,6 +1119,7 @@ class NodeRuntime internal constructor(
 
           override suspend fun handlePttOnce(paramsJson: String?): InvokeResult = handleTalkPttOnce()
         },
+      healthHandler = healthHandler,
       isForeground = { _isForeground.value },
       cameraEnabled = { cameraEnabled.value },
       locationEnabled = { locationMode.value != LocationMode.Off },
@@ -1090,6 +1135,8 @@ class NodeRuntime internal constructor(
       mobileUiAvailable = {
         SensitiveFeatureConfig.accessibilityControlEnabled && mobileUiHandler.isConnected.value
       },
+      // Advertised only after the user opts in, like iOS Apple Health summaries.
+      healthSummaryAvailable = { healthSummaryEnabled.value && healthHandler.isAvailable() },
       voiceWakeAvailable = ::isVoiceWakeCapabilityEnabled,
     )
 
@@ -1544,6 +1591,12 @@ class NodeRuntime internal constructor(
       captureLease = { operatorSession.captureRequestLease() },
     )
 
+  private val sessionRosterMessageBodies =
+    SessionRosterMessageBodies(
+      wantBodies = { _isForeground.value },
+      captureLease = { operatorSession.captureRequestLease() },
+    )
+
   internal val systemAgentChatController by lazy {
     SystemAgentChatController(
       scope = scope,
@@ -1871,6 +1924,15 @@ class NodeRuntime internal constructor(
         "sessions.observer.visibility failed: ${err.message ?: err::class.java.simpleName}",
       )
     }
+    try {
+      // Bodies withheld while backgrounded never reached the open transcript; re-read it.
+      if (sessionRosterMessageBodies.sync()) chat.refresh()
+    } catch (err: Throwable) {
+      Log.d(
+        "OpenClawRuntime",
+        "sessions.subscribe includeMessageBodies failed: ${err.message ?: err::class.java.simpleName}",
+      )
+    }
   }
 
   private val nodeSession =
@@ -1888,6 +1950,7 @@ class NodeRuntime internal constructor(
         }
         notificationOutbox.onConnected()
         publishNodePresenceAliveBeacon(NodePresenceAliveBeacon.Trigger.Connect)
+        registerPushTokenIfConnected()
         startNodeHostStatsReporting()
         refreshNodesDevices()
         val endpoint = connectedEndpoint
@@ -2915,6 +2978,7 @@ class NodeRuntime internal constructor(
   val activeGatewayStableId: StateFlow<String?> = prefs.gatewayRegistry.activeStableId
   val connectedGatewayStableIds: StateFlow<List<String>> = prefs.gatewayRegistry.connectedStableIds
   val installedAppsSharingEnabled: StateFlow<Boolean> = prefs.installedAppsSharingEnabled
+  val healthSummaryEnabled: StateFlow<Boolean> = prefs.healthSummaryEnabled
 
   @Volatile private var didAutoConnect = false
   private var gatewayDiscoveryConsumers = 0
@@ -3141,6 +3205,34 @@ class NodeRuntime internal constructor(
     )
   }
 
+  /**
+   * fork: binds this node's FCM token to the current pairing so the Gateway can wake it without a
+   * live socket. Runs after every node connect and on token rotation; best-effort.
+   */
+  fun registerPushTokenIfConnected() {
+    if (mode != NodeRuntimeMode.Live || !FcmPush.isConfigured) return
+    val gatewayId = nodeSession.currentEndpointStableId() ?: return
+    scope.launch(Dispatchers.IO) {
+      val token = FcmPush.currentToken(appContext) ?: return@launch
+      val sent =
+        nodeSession.sendNodeEventForEndpoint(
+          expectedEndpointStableId = gatewayId,
+          event = FcmPush.REGISTER_EVENT,
+          payloadJson = FcmPush.registrationPayload(token),
+          logFailure = false,
+        )
+      if (!sent) Log.w("OpenClaw/FcmPush", "push.fcm.register was not delivered")
+    }
+  }
+
+  /** fork: a Gateway FCM wake. Restore the node connection now instead of after backoff. */
+  fun handlePushWake(reason: String) {
+    if (mode != NodeRuntimeMode.Live) return
+    Log.i("OpenClaw/FcmPush", "wake reason=$reason nodeConnected=${_nodeConnected.value}")
+    if (_nodeConnected.value) return
+    retryGatewaySessionsAfterNetworkRestore()
+  }
+
   /** Updates foreground state and triggers reconnect/presence behavior on app visibility changes. */
   fun setForeground(value: Boolean) {
     val visibilityChanged =
@@ -3205,7 +3297,9 @@ class NodeRuntime internal constructor(
             Log.w("OpenClawNode", "node.host.stats could not be published")
             loggedFailure = true
           }
-          delay(NodeHostStatsReporter.INTERVAL_MS)
+          // Stats only feed dashboards; while nobody is looking at the phone, report less often
+          // so this loop does not wake the radio every minute.
+          delay(if (_isForeground.value) NodeHostStatsReporter.INTERVAL_MS else NodeHostStatsReporter.BACKGROUND_INTERVAL_MS)
         }
       }
   }
@@ -3701,6 +3795,12 @@ class NodeRuntime internal constructor(
   fun revokeInstalledAppsDisclosureConsent() {
     if (!prefs.installedAppsSharingEnabled.value) return
     prefs.revokeInstalledAppsDisclosureConsent()
+    refreshAcceptedGatewayConnection(refreshOperator = false)
+  }
+
+  fun setHealthSummaryEnabled(value: Boolean) {
+    if (prefs.healthSummaryEnabled.value == value) return
+    prefs.setHealthSummaryEnabled(value)
     refreshAcceptedGatewayConnection(refreshOperator = false)
   }
 
@@ -5090,6 +5190,8 @@ class NodeRuntime internal constructor(
             }
           }
         },
+        // Same store the WebSocket upgrade reads, so an edge proxy (Cloudflare Access) admits the page too.
+        edgeHeaders = { prefs.loadGatewayCustomHeaders(endpoint.stableId) },
       )
     _gatewayControlPage.value = page
   }
@@ -6897,14 +6999,15 @@ class NodeRuntime internal constructor(
     return snapshot
   }
 
-  /** Lists one directory of the active agent's workspace (read-only RPC). */
+  /** Lists one directory of [agentId]'s workspace, or the active agent's (read-only RPC). */
   suspend fun listWorkspaceFiles(
     path: String?,
     offset: Int? = null,
+    agentId: String? = null,
   ): GatewayWorkspaceListing {
     val params =
       buildJsonObject {
-        put("agentId", JsonPrimitive(workspaceAgentId()))
+        put("agentId", JsonPrimitive(agentId?.trim()?.ifEmpty { null } ?: workspaceAgentId()))
         if (!path.isNullOrEmpty()) put("path", JsonPrimitive(path))
         if (offset != null && offset > 0) put("offset", JsonPrimitive(offset))
       }
@@ -6914,10 +7017,13 @@ class NodeRuntime internal constructor(
   }
 
   /** Fetches one workspace file preview (UTF-8 text or base64 image). */
-  suspend fun fetchWorkspaceFile(path: String): GatewayWorkspaceFile {
+  suspend fun fetchWorkspaceFile(
+    path: String,
+    agentId: String? = null,
+  ): GatewayWorkspaceFile {
     val params =
       buildJsonObject {
-        put("agentId", JsonPrimitive(workspaceAgentId()))
+        put("agentId", JsonPrimitive(agentId?.trim()?.ifEmpty { null } ?: workspaceAgentId()))
         put("path", JsonPrimitive(path))
       }
     val res = operatorSession.request("agents.workspace.get", params.toString(), timeoutMs = 30_000)
@@ -7123,6 +7229,22 @@ class NodeRuntime internal constructor(
       }
       return
     }
+    // The catalog reports which providers exist; only talk.config says which mode the
+    // Gateway will actually run. Talk startup needs both, or it blocks on realtime setup
+    // that an stt-tts Gateway never uses.
+    val relaySelected =
+      try {
+        val response = requestGatewayData(gatewayScope, "talk.config", "{}")
+        val config =
+          json
+            .parseToJsonElement(response)
+            .asObjectOrNull()
+            ?.get("config")
+            .asObjectOrNull()
+        TalkModeGatewayConfigParser.parse(config).realtimeRelayEligible
+      } catch (_: Throwable) {
+        true
+      }
     val readiness =
       try {
         val catalog = requestGatewayObject(gatewayScope, "talk.catalog", "{}")

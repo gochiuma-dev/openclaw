@@ -45,6 +45,7 @@ import { admitNodeAgentRequest } from "./server-node-events-agent-admission.js";
 import { cleanupNodeEventMedia, prepareNodeAgentMedia } from "./server-node-events-agent-media.js";
 import { registerNodeApnsEvent } from "./server-node-events-apns.js";
 import { handleNodeExecEvent } from "./server-node-events-exec-notice.js";
+import { registerNodeFcmEvent } from "./server-node-events-fcm.js";
 import { handleNodeNotificationEvent } from "./server-node-events-notifications.js";
 import type {
   NodeEvent,
@@ -594,6 +595,15 @@ async function handlePreparedNodeEvent(
     case "exec.finished":
     case "exec.denied":
       return handleNodeExecEvent(ctx, nodeId, evt.event, evt.payloadJSON, opts);
+    case "push.fcm.register": {
+      // fork: Android FCM token for background wakes (see infra/push-fcm.ts).
+      const obj = parseNodeEventPayload(evt.payloadJSON);
+      if (!obj) {
+        return undefined;
+      }
+      const result = await registerNodeFcmEvent(ctx, nodeId, obj, opts);
+      return result === "pairing-changed" ? pairingChangedResult(evt.event) : undefined;
+    }
     case "push.apns.register": {
       const obj = parseNodeEventPayload(evt.payloadJSON);
       if (!obj) {

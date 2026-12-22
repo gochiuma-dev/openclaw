@@ -177,6 +177,7 @@ class ConnectionManagerTest {
         "health-summary",
         "question-form-message",
         "personal-session-pins",
+        "roster-message-bodies-optional",
       ),
       options.caps,
     )
@@ -195,6 +196,7 @@ class ConnectionManagerTest {
         "health-summary",
         "question-form-message",
         "personal-session-pins",
+        "roster-message-bodies-optional",
       ),
       options.caps,
     )

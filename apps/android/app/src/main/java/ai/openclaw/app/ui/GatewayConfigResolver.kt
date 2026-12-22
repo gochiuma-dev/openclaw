@@ -1,6 +1,7 @@
 package ai.openclaw.app.ui
 
 import ai.openclaw.app.asJsonStringOrNull
+import ai.openclaw.app.gateway.GatewayCustomHeaderDraft
 import ai.openclaw.app.gateway.GatewayProxyCredentials
 import ai.openclaw.app.gateway.isLocalCleartextGatewayHost
 import ai.openclaw.app.gateway.normalizeGatewayContextPath
@@ -54,6 +55,9 @@ internal data class GatewayConnectConfig(
   val password: String,
   val contextPath: String = "",
   val tlsFingerprintSha256: String? = null,
+  // Edge-proxy header edits ride along with the endpoint they belong to: the store keys them by
+  // the resolved stable id, which only exists once host/port/TLS have been validated here.
+  val customHeaders: List<GatewayCustomHeaderDraft> = emptyList(),
 )
 
 /** How a connection attempt may update credentials already owned by the runtime. */
@@ -152,6 +156,7 @@ internal fun resolveGatewayConnectConfig(
   bootstrapTokenInput: String,
   tokenInput: String,
   passwordInput: String,
+  customHeaderDrafts: List<GatewayCustomHeaderDraft> = emptyList(),
 ): GatewayConnectConfig? {
   val setup =
     if (useSetupCode) {
@@ -198,6 +203,7 @@ internal fun resolveGatewayConnectConfig(
     token = token,
     password = password,
     tlsFingerprintSha256 = setup?.tlsFingerprintSha256,
+    customHeaders = customHeaderDrafts,
   )
 }
 
@@ -217,6 +223,7 @@ internal fun resolveGatewayConnectPlan(
   tokenInput: String,
   bootstrapTokenInput: String,
   passwordInput: String,
+  customHeaderDrafts: List<GatewayCustomHeaderDraft> = emptyList(),
 ): GatewayConnectPlan? {
   val config =
     resolveGatewayConnectConfig(
@@ -228,6 +235,7 @@ internal fun resolveGatewayConnectPlan(
       tokenInput = tokenInput,
       bootstrapTokenInput = bootstrapTokenInput,
       passwordInput = passwordInput,
+      customHeaderDrafts = customHeaderDrafts,
     ) ?: return null
   if (useSetupCode || config.bootstrapToken.isNotEmpty()) {
     // Bootstrap auth requests a fresh pairing exchange. Retained role tokens

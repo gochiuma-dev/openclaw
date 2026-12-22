@@ -154,6 +154,8 @@ class ConnectionManager internal constructor(
           add("health-summary")
           add("question-form-message")
           add(PERSONAL_SESSION_PINS_CAPABILITY)
+          // Background sessions.subscribe opts out of roster transcript bodies (see SessionRosterMessageBodies).
+          add("roster-message-bodies-optional")
         },
       commands = emptyList(),
       permissions = emptyMap(),

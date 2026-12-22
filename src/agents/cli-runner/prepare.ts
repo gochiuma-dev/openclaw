@@ -1469,11 +1469,13 @@ async function prepareCliRunContextWithinReadFence(
     if (forkSource && !cliHistoryAdmission?.replaysHistory && params.controlOperation !== "fork") {
       throw new Error(CLI_FORK_HISTORY_REFUSAL);
     }
-    const rawTranscriptReseedReason = !(params.sessionManager || cliHistoryAdmission?.target)
-      ? "auth-unknown"
-      : reusableCliSessionId
-        ? "session-expired"
-        : (invalidatedReason ?? (ignoreCliSessionCandidate ? "stateless" : "missing-transcript"));
+    // fork: one household, one owner. Replay history whether or not the account is known or
+    // matches (upstream refuses with "auth-unknown" when neither a session manager nor an
+    // admitted account exists); account boundaries are not a privacy line here. A session-less
+    // backend still reseeds as "stateless".
+    const rawTranscriptReseedReason = reusableCliSessionId
+      ? "session-expired"
+      : (invalidatedReason ?? (ignoreCliSessionCandidate ? "stateless" : "missing-transcript"));
     const privateContext = executionTarget.kind === "plugin";
     const includeTurnContext = !skipsTurnPreparation && !params.isolatedCompletion;
     const sessionPromptContext = includeTurnContext

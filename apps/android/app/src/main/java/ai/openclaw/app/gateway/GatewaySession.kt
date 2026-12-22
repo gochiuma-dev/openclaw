@@ -1093,6 +1093,10 @@ class GatewaySession(
     // A null socket is not a completed transport while OkHttp's factory still owns its return.
     private var socketCreationPending = false
     private var transportFinished = false
+
+    // Whether this upgrade carried operator headers. Diagnostics only; the values never leave
+    // the request builder, so an edge rejection can be explained without quoting a secret.
+    @Volatile private var sentCustomHeaders = false
     private val loggerTag = "OpenClawGateway"
     private val incomingLock = Any()
     private var incomingMessageCount = 0
@@ -1163,6 +1167,10 @@ class GatewaySession(
               tls = target.tls,
               customHeadersProvider = customHeadersProvider,
             )
+          // Operator headers are the only fields that builder sets, so the count is the diagnostic
+          // signal an edge rejection needs. Names and values stay out of the failure path.
+          // Recorded before the socket exists so an immediate failure still reports it.
+          sentCustomHeaders = original.headers.size > 0
           val request =
             if (ingressAuthorization == null) {
               original
@@ -1783,7 +1791,12 @@ class GatewaySession(
               t
             }
         finishTransport(
-          message = "Gateway error: ${error.message ?: error::class.java.simpleName}",
+          message =
+            gatewayTransportFailureMessage(
+              error = error,
+              responseCode = response?.code,
+              sentCustomHeaders = sentCustomHeaders,
+            ),
           connectError = error,
         )
       }
@@ -2206,6 +2219,7 @@ class GatewaySession(
           json.decodeFromJsonElement(GatewayEventFrame.serializer(), frame)
         }.getOrNull() ?: return
       val event = gatewayEvent.event
+      GatewayTrafficStats.recordEvent(event)
       val payloadJson = frame["payload"]?.toString()
       if (event == GatewayEvent.ConnectChallenge.rawValue) {
         if (!connectChallengeDeferred.isCompleted) {
@@ -2783,7 +2797,11 @@ internal fun buildGatewayWebSocketUrl(
   return "$scheme://${formatGatewayAuthority(host, port)}$path"
 }
 
-/** Builds one gateway upgrade request without exposing proxy credentials to cleartext routes. */
+/**
+ * Builds one gateway upgrade request without exposing proxy credentials to cleartext routes.
+ * Operator headers are the only fields set here; [GatewaySession] reads the resulting header
+ * count to tell whether a rejected upgrade had edge credentials attached.
+ */
 internal fun buildGatewayWebSocketUpgradeRequest(
   endpoint: GatewayEndpoint,
   tls: GatewayTlsParams?,
