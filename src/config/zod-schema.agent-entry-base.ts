@@ -1,7 +1,11 @@
 import { parseProviderModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { z } from "zod";
 import { ALL_THINKING_LEVELS } from "../auto-reply/thinking.shared.js";
-import { AgentModelSchema, DecisionModelSchema } from "./zod-schema.agent-model.js";
+import {
+  AgentModelSchema,
+  AgentToolModelSchema,
+  DecisionModelSchema,
+} from "./zod-schema.agent-model.js";
 import { RecommendedPromptsSchema } from "./zod-schema.recommended-prompts.js";
 
 export const WorkspaceFileModeSchema = z.enum(["0600", "0620", "0640", "0660"], {
@@ -91,6 +95,10 @@ export const AgentEntryBaseSchema = z.strictObject({
   model: AgentModelSchema.optional(),
   modelProfile: AgentModelProfileSchema.optional(),
   utilityModel: AgentModelSchema.optional(),
+  // fork: per-agent image/PDF understanding models. Used only when the active
+  // reply model cannot read images; unset inherits agents.defaults.
+  imageModel: AgentToolModelSchema.optional(),
+  pdfModel: AgentToolModelSchema.optional(),
   decisionModel: DecisionModelSchema.optional(),
   models: AgentModelMapSchema.optional(),
   modelPolicy: AgentModelPolicySchema.optional(),

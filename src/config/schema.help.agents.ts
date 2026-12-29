@@ -101,6 +101,17 @@ export const AGENT_FIELD_HELP: Record<string, string> = {
     "Per-agent utility primary. Omit to inherit the default utility primary.",
   "agents.entries.*.utilityModel.fallbacks":
     "Ordered per-agent utility fallback models. An empty list clears inherited utility fallbacks.",
+  "agents.entries.*.imageModel":
+    "Per-agent image understanding model string or { primary, fallbacks }. Used when the active reply model lacks image input; unset inherits agents.defaults.imageModel.",
+  "agents.entries.*.imageModel.primary": "Per-agent primary image model (provider/model).",
+  "agents.entries.*.imageModel.fallbacks":
+    "Ordered per-agent fallback image models (provider/model).",
+  "agents.entries.*.imageModel.timeoutMs": "Per-agent image model timeout in milliseconds.",
+  "agents.entries.*.pdfModel":
+    "Per-agent PDF model string or { primary, fallbacks }. Unset inherits agents.defaults.pdfModel, then the effective image model.",
+  "agents.entries.*.pdfModel.primary": "Per-agent primary PDF model (provider/model).",
+  "agents.entries.*.pdfModel.fallbacks": "Ordered per-agent fallback PDF models (provider/model).",
+  "agents.entries.*.pdfModel.timeoutMs": "Per-agent PDF model timeout in milliseconds.",
   "agents.defaults.decisionModel":
     "Optional provider/model for typed choices, scores, and boolean probabilities. Unset or empty disables decision calls. Supporting plugins send bounded task evidence to this provider; chat and utility models are unchanged.",
   "agents.entries.*.decisionModel":

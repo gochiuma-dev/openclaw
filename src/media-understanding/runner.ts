@@ -28,6 +28,7 @@ import {
   resolveDefaultModelForAgent,
   resolveModelRefFromString,
 } from "../agents/model-selection.js";
+import { scopeAgentMediaModelConfig } from "../agents/tools/agent-media-model-scope.js";
 import type { MsgContext } from "../auto-reply/templating.js";
 import {
   resolveAgentModelFallbackValues,
@@ -353,7 +354,11 @@ async function resolveAutoEntries(
   },
 ): Promise<ResolvedMediaModelEntry[]> {
   if (params.capability === "image" && !params.nativeVisionActive) {
-    const imageModelEntries = resolveImageModelFromAgentDefaults(params);
+    // fork: honor agents.entries.<id>.imageModel before agents.defaults.imageModel.
+    const imageModelEntries = resolveImageModelFromAgentDefaults({
+      ...params,
+      cfg: scopeAgentMediaModelConfig(params.cfg, params.agentId),
+    });
     if (imageModelEntries.length > 0) {
       return imageModelEntries.map((entry) => ({ entry }));
     }

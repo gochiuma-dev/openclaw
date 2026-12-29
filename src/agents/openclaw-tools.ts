@@ -62,6 +62,7 @@ import {
   type ToolConstructionPreparationOptions,
 } from "./tool-construction-preparation.js";
 import { listsFixedToolSet } from "./tool-search-config.js";
+import { scopeAgentMediaModelConfig } from "./tools/agent-media-model-scope.js";
 import { createAgentsListTool } from "./tools/agents-list-tool.js";
 import { createAskUserTool } from "./tools/ask-user-tool.js";
 import { createChannelQuestionPromptDelivery } from "./tools/channel-question-prompt-delivery.js";
@@ -275,13 +276,18 @@ function* createOpenClawToolsSteps(
           stagedMediaPaths: options.stagedMediaPaths,
         }
       : undefined;
+  // fork: per-agent image/PDF models (agents.entries.<id>.imageModel / pdfModel).
+  const mediaModelConfig = scopeAgentMediaModelConfig(
+    availabilityConfig ?? resolvedConfig,
+    sessionAgentId,
+  );
   const optionalMediaTools =
     prepared.mediaTools ??
     resolveOptionalMediaToolFactoryPlan({
       sandboxed: options?.sandboxed,
       sandboxRoot: options?.sandboxRoot,
       sandboxFsBridge: options?.sandboxFsBridge,
-      config: availabilityConfig ?? resolvedConfig,
+      config: mediaModelConfig,
       workspaceDir,
       authStore: options?.authProfileStore,
       toolAllowlist: options?.pluginToolAllowlist,
@@ -299,13 +305,13 @@ function* createOpenClawToolsSteps(
     options?.agentDir &&
     resolveImageToolFactoryAvailable({
       ...options,
-      config: availabilityConfig ?? resolvedConfig,
+      config: mediaModelConfig,
       workspaceDir,
       authStore: options?.authProfileStore,
     })
       ? createImageTool({
           ...options,
-          config: availabilityConfig ?? options?.config,
+          config: scopeAgentMediaModelConfig(availabilityConfig ?? options?.config, sessionAgentId),
           agentId: sessionAgentId,
           workspaceDir,
           sandbox,
@@ -338,6 +344,7 @@ function* createOpenClawToolsSteps(
     optionalMediaTools.pdf && options?.agentDir?.trim()
       ? createPdfTool({
           ...options,
+          config: scopeAgentMediaModelConfig(options?.config, sessionAgentId),
           agentId: sessionAgentId,
           workspaceDir,
           sandbox,
